@@ -225,19 +225,24 @@ object Dat {
         val y: Float = 0f,
         val dx: Float = 0f,
         val dy: Float = 0f,
+        val capturePress: Int = 0,
     )
 
     const val NAV = 3
     const val SELECT = 4
     const val BACK = 5
+    const val EVENT_CAPTURE = 7
     const val DRAG = 8
+    const val CAPTURE_SHORT_PRESS = 1
+    const val CAPTURE_HOLD = 2
+    const val CAPTURE_DOUBLE_PRESS = 3
 
     /** InputEventPayload {1 input_data {1 repeated InputEvent}}. */
     fun navigation(eventPayload: ByteArray): List<Navigation> {
         val data = Wire.parse(eventPayload).takeIf { it.has(1) }?.bytes(1) ?: return emptyList()
         return Wire.parse(data).repeatedBytes(1).map { raw ->
             val e = Wire.parse(raw)
-            val kind = listOf(NAV, SELECT, BACK, 6, 7, DRAG).firstOrNull(e::has) ?: 0
+            val kind = listOf(NAV, SELECT, BACK, 6, EVENT_CAPTURE, DRAG).firstOrNull(e::has) ?: 0
             val body = if (kind != 0) Wire.parse(e.bytes(kind)) else null
             Navigation(
                 source = e.varint(1).toInt(),
@@ -249,6 +254,7 @@ object Dat {
                 y = if (kind == DRAG) body?.float(3) ?: 0f else 0f,
                 dx = if (kind == DRAG) body?.float(4) ?: 0f else 0f,
                 dy = if (kind == DRAG) body?.float(5) ?: 0f else 0f,
+                capturePress = if (kind == EVENT_CAPTURE) body?.varint(1)?.toInt() ?: 0 else 0,
             )
         }
     }

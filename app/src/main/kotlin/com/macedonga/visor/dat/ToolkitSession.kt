@@ -37,6 +37,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -127,9 +128,46 @@ class ToolkitSession @Inject constructor(
         }
     }
 
+    /** Capture-only diagnostics from the toolkit, while explicitly subscribed. */
+    fun captureButtons(app: String): Flow<Dat.Navigation> = channelFlow {
+        val session = acquire(app)
+        val forward = launch(start = CoroutineStart.UNDISPATCHED) {
+            session.captures.collect { send(it) }
+        }
+        var listening = false
+        try {
+            steering.withLock {
+                if (session.captureUsers == 0) {
+                    if (Dat.INPUT in session.capabilities) {
+                        throw KitException(ErrorCode.BUSY, "The toolkit input capability is already in use.")
+                    }
+                    session.add(Dat.INPUT)
+                    try {
+                        session.request(Dat.INPUT, Dat.inputStart(listOf(Dat.NAV_CAPTURE_BUTTON), consumeBack = false))
+                    } catch (error: Exception) {
+                        withContext(NonCancellable) { session.releaseCapture() }
+                        throw error
+                    }
+                    log.add("Toolkit: listening for capture-button presses")
+                }
+                session.captureUsers++
+                listening = true
+            }
+            session.ended.await()
+        } finally {
+            forward.cancel()
+            withContext(NonCancellable) {
+                if (listening) steering.withLock {
+                    if (--session.captureUsers == 0) session.releaseCapture()
+                }
+                opening.withLock { release(session) }
+            }
+        }
+    }
+
     // Gives [session] the input capability while someone listens, with back kept as the listeners want it.
     private suspend fun navigate(session: Live): Unit = steering.withLock {
-        if (!session.dam || session.ended.isCompleted) return@withLock
+        if (!session.dam || session.ended.isCompleted || session.captureUsers > 0) return@withLock
         val (wanted, keep) = opening.withLock { (navigationUsers > 0) to (backKeepers > 0) }
         val now = session.navigation
         // Nobody listens any more: the input capability goes, so the glasses keep their gestures.
@@ -342,6 +380,9 @@ class ToolkitSession @Inject constructor(
     private inner class Live(val link: GlassesSession, val dam: Boolean) {
         var users = 0
         val capabilities: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+        // The capture-only session and display navigation share the input capability.
+        var captureUsers = 0
+        val captures = MutableSharedFlow<Dat.Navigation>(extraBufferCapacity = 64)
 
         // Null until the input capability runs; then whether it keeps back for the app.
         @Volatile
@@ -392,6 +433,12 @@ class ToolkitSession @Inject constructor(
         suspend fun remove(capability: Int) {
             request(capability, null, Dat.removeCapability(capability))
             capabilities -= capability
+        }
+
+        suspend fun releaseCapture() {
+            if (ended.isCompleted) return
+            runCatching { remove(Dat.INPUT) }
+                .onFailure { log.add("Toolkit: could not release capture-button input: ${it.message}") }
         }
 
         suspend fun request(capability: Int, payload: ByteArray): Dat.Response = request(capability, payload, null)
@@ -451,7 +498,10 @@ class ToolkitSession @Inject constructor(
         private fun event(e: Dat.Event) {
             val payload = e.payload ?: return
             when (e.capability) {
-                Dat.INPUT -> Dat.navigation(payload).forEach { navigations.tryEmit(it) }
+                Dat.INPUT -> Dat.navigation(payload).forEach {
+                    if (it.source == Dat.NAV_CAPTURE_BUTTON && it.kind == Dat.EVENT_CAPTURE) captures.tryEmit(it)
+                    else navigations.tryEmit(it)
+                }
                 Dat.SPEECH -> Dat.speech(payload)?.let { heard ->
                     // The toolkit app hears one utterance a start, as DAT's: while apps listen, Visor starts the next.
                     if (heard.done && listeners > 0) {

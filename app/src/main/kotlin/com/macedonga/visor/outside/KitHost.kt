@@ -41,6 +41,7 @@ class KitHost @Inject constructor(
     private val webhooks: KitWebhooks,
     private val webApps: KitWebApps,
     private val log: EventLog,
+    private val captureToggle: CaptureToggle,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -78,6 +79,7 @@ class KitHost @Inject constructor(
     fun start() {
         webhooks.start(dispatcher)
         webApps.start(dispatcher)
+        if (BuildConfig.CAPTURE_TOOLKIT_PROBE) captureToggle.start()
         scope.launch {
             developer.on.collect { on -> if (on) openShell() else shell.stop() }
         }

@@ -5,6 +5,7 @@ package com.macedonga.visor.outside
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.macedonga.visor.BuildConfig
 import com.macedonga.visor.band.BandErrand
 import com.macedonga.visor.band.BandLink
 import com.macedonga.visor.band.BandRecord
@@ -150,6 +151,18 @@ class KitRoutes @Inject constructor(
         // Over Wi-Fi while the Live runs, over Bluetooth otherwise. On a Display the touchpad and the band come through
         // a toolkit session instead, which needs no toolkit app: the Display does not push their gestures on svc28.
         stream(Topics.GLASSES_INPUTS) { caller, request ->
+            if (BuildConfig.CAPTURE_TOOLKIT_PROBE && request.sources?.singleOrNull() == InputSource.CAPTURE_BUTTON) {
+                return@stream flow {
+                    ready()
+                    if (isDisplayBuild(connection.state.value.info?.build)) {
+                        throw KitException(ErrorCode.UNSUPPORTED, "This test is for glasses without a display.")
+                    }
+                    if (connection.state.value.device?.camera == CAMERA_VIDEO_STARTED) {
+                        throw KitException(ErrorCode.BUSY, "The glasses are recording a video.")
+                    }
+                    emitAll(toolkit.captureButtons(caller.packageName).mapNotNull(::toolkitCaptureInput))
+                }
+            }
             val pushed = merge(connection.serviceData, live.wifiData)
                 .filter { it.serviceId == SVC_STATUS && isDeviceStateType(it.messageType) }
                 .transform { push ->
@@ -633,6 +646,16 @@ class KitRoutes @Inject constructor(
         action = SESSION_INPUTS[input.gesture] ?: InputAction("unknown"),
         time = System.currentTimeMillis(),
     )
+
+    private fun toolkitCaptureInput(event: Dat.Navigation): GlassesInput? {
+        val action = when (event.capturePress) {
+            Dat.CAPTURE_SHORT_PRESS -> InputAction("short_press")
+            Dat.CAPTURE_HOLD -> InputAction("hold")
+            Dat.CAPTURE_DOUBLE_PRESS -> InputAction("double_press")
+            else -> return null
+        }
+        return GlassesInput(source = InputSource.CAPTURE_BUTTON, action = action, time = System.currentTimeMillis())
+    }
 
     // The toolkit app's navigation, as DAT gives it.
     private fun navigationInput(n: Dat.Navigation): GlassesInput? {

@@ -1,0 +1,13 @@
+<resources>
+    <string name="instructions">Indossa gli occhiali e connettili in Meta AI. Registra questa app, avvia una sessione e premi il pulsante di azione quando lo stato di Inputs mostra ACTIVE.</string>
+    <string name="register">Registra con Meta AI</string>
+    <string name="start">Avvia sessione di input</string>
+    <string name="stop">Termina sessione di input</string>
+    <string name="start_media">Ascolta i tasti multimediali Android</string>
+    <string name="stop_media">Smetti di ascoltare i tasti multimediali</string>
+    <string name="media_ready">In ascolto dei tasti multimediali Android</string>
+    <string name="media_failed">Impossibile avviare la riproduzione per il test dei tasti multimediali.</string>
+    <string name="bluetooth_required">Consenti l’accesso ai dispositivi nelle vicinanze per connettere gli occhiali.</string>
+    <string name="registration_state">Registrazione · %1$s</string>
+    <string name="session_state">Sessione · %1$s</string>
+</resources>

@@ -1,0 +1,13 @@
+<resources>
+    <string name="instructions">Наденьте очки и подключите их в Meta AI. Зарегистрируйте приложение, запустите сеанс и нажмите кнопку действия, когда статус Inputs станет ACTIVE.</string>
+    <string name="register">Зарегистрировать в Meta AI</string>
+    <string name="start">Запустить сеанс ввода</string>
+    <string name="stop">Завершить сеанс ввода</string>
+    <string name="start_media">Слушать медиакнопки Android</string>
+    <string name="stop_media">Прекратить прослушивание медиакнопок</string>
+    <string name="media_ready">Прослушивание медиакнопок Android</string>
+    <string name="media_failed">Не удалось запустить воспроизведение для проверки медиакнопок.</string>
+    <string name="bluetooth_required">Разрешите доступ к устройствам поблизости, чтобы подключить очки.</string>
+    <string name="registration_state">Регистрация · %1$s</string>
+    <string name="session_state">Сеанс · %1$s</string>
+</resources>

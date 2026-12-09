@@ -253,7 +253,8 @@ class KitNetwork @Inject constructor(
     }
 
     companion object {
-        const val PORT = 7333
+        // The capture test build sits beside Visor, so it takes its own port.
+        val PORT = if (com.macedonga.visor.BuildConfig.CAPTURE_TOOLKIT_PROBE) 7334 else 7333
 
         /** The subprotocol a browser asks for, and the one beside it that carries its token. */
         const val SUBPROTOCOL = "visor-kit"

@@ -6,6 +6,8 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
+val captureToolkitProbe = providers.gradleProperty("visorCaptureToolkitProbe").map(String::toBoolean).orElse(false)
+
 android {
     namespace = "com.macedonga.visor"
 
@@ -15,6 +17,8 @@ android {
         versionCode = providers.environmentVariable("VISOR_VERSION_CODE").orNull?.toInt() ?: 1
         versionName = providers.environmentVariable("VISOR_VERSION_NAME").orNull ?: "0.1"
         buildConfigField("boolean", "TAGGED", providers.environmentVariable("VISOR_VERSION_NAME").isPresent.toString())
+        buildConfigField("boolean", "CAPTURE_TOOLKIT_PROBE", "false")
+        manifestPlaceholders["visorLabel"] = "@string/app_name"
     }
 
     // The release key comes from the environment: the CI's secrets, or a shell that exports the same names.
@@ -33,6 +37,14 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (captureToolkitProbe.get()) {
+                applicationIdSuffix = ".capturetest"
+                versionNameSuffix = "-capture-test"
+                buildConfigField("boolean", "CAPTURE_TOOLKIT_PROBE", "true")
+                manifestPlaceholders["visorLabel"] = "Visor Custom"
+            }
+        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")

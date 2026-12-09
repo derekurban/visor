@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name" translatable="false">Visor Inputs Probe</string>
+    <string name="instructions">Wear the glasses and connect them in Meta AI. Register this app, start a session, and press the Action Button once Inputs shows ACTIVE.</string>
+    <string name="register">Register with Meta AI</string>
+    <string name="start">Start input session</string>
+    <string name="stop">Stop input session</string>
+    <string name="start_media">Listen for Android media keys</string>
+    <string name="stop_media">Stop listening for media keys</string>
+    <string name="media_ready">Listening for Android media keys</string>
+    <string name="media_failed">Could not start media key playback test.</string>
+    <string name="media_event" translatable="false">Android media key · %1$s</string>
+    <string name="bluetooth_required">Allow Nearby devices to connect to the glasses.</string>
+    <string name="registration_state">Registration · %1$s</string>
+    <string name="session_state">Session · %1$s</string>
+    <string name="inputs_state" translatable="false">Inputs · %1$s</string>
+    <string name="sdk_error" translatable="false">SDK · %1$s</string>
+    <string name="inputs_error" translatable="false">Inputs · %1$s · %2$s</string>
+    <string name="event" translatable="false">%1$s · %2$s · %3$d ms</string>
+</resources>
