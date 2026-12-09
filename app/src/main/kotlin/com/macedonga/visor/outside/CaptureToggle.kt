@@ -4,6 +4,8 @@ import android.os.SystemClock
 import com.macedonga.visor.BuildConfig
 import com.macedonga.visor.core.connection.CAMERA_VIDEO_STARTED
 import com.macedonga.visor.core.connection.GlassesConnection
+import com.macedonga.visor.core.connection.GlassesState
+import com.macedonga.visor.core.connection.HINGE_CLOSED
 import com.macedonga.visor.core.protocol.Dat
 import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.core.settings.GlassesSettings
@@ -39,8 +41,10 @@ class CaptureToggle @Inject constructor(
     fun start() {
         scope.launch {
             while (true) {
-                connection.state.first { it.link == LinkState.READY }
+                // Folded (in the case), the glasses refuse a toolkit session with status 2: wait for them to open.
+                connection.state.first { open(it) }
                 delay(SETTLE_MS)
+                if (!open(connection.state.value)) continue
                 try {
                     toolkit.captureButtons(BuildConfig.APPLICATION_ID).collect { press ->
                         // A double press may arrive after a stray short press; only the double counts.
@@ -55,6 +59,10 @@ class CaptureToggle @Inject constructor(
             }
         }
     }
+
+    // Linked, and the hinge known and open: a state without the device's report yet does not count.
+    private fun open(state: GlassesState): Boolean =
+        state.link == LinkState.READY && state.device?.hinge.let { it != null && it != HINGE_CLOSED }
 
     private suspend fun toggle() {
         val now = SystemClock.elapsedRealtime()
