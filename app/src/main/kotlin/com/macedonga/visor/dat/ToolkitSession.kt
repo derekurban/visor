@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -135,6 +136,7 @@ class ToolkitSession @Inject constructor(
             session.captures.collect { send(it) }
         }
         var listening = false
+        var stuck: Job? = null
         try {
             steering.withLock {
                 if (session.captureUsers == 0) {
@@ -153,8 +155,23 @@ class ToolkitSession @Inject constructor(
                 session.captureUsers++
                 listening = true
             }
+            // A tap on the touchpad pauses the session, and it sends no presses until another tap. Nobody taps to
+            // resume a session they cannot see, so one that stays paused ends here and the listener opens the next.
+            stuck = launch {
+                session.paused.collectLatest { paused ->
+                    if (!paused) return@collectLatest
+                    delay(PAUSED_MS)
+                    opening.withLock {
+                        if (layoutSession === session || session.listeners > 0 || session.ended.isCompleted) return@withLock
+                        log.add("Toolkit: the session stayed paused, ending it so the capture button is heard again")
+                        session.stop()
+                        if (live === session) live = null
+                    }
+                }
+            }
             session.ended.await()
         } finally {
+            stuck?.cancel()
             forward.cancel()
             withContext(NonCancellable) {
                 if (listening) steering.withLock {
@@ -383,6 +400,8 @@ class ToolkitSession @Inject constructor(
         // The capture-only session and display navigation share the input capability.
         var captureUsers = 0
         val captures = MutableSharedFlow<Dat.Navigation>(extraBufferCapacity = 64)
+        // The glasses pause a session and resume it; paused, it sends no input.
+        val paused = MutableStateFlow(false)
 
         // Null until the input capability runs; then whether it keeps back for the app.
         @Volatile
@@ -485,6 +504,8 @@ class ToolkitSession @Inject constructor(
                     Dat.SESSION_SERVICE -> when (event.messageType) {
                         Dat.SESSION_START_RESPONSE -> started.complete(Dat.sessionStarted(event.payload))
                         Dat.SESSION_STOP -> ended(this, if (dam) "the wearer left the toolkit app" else "the glasses ended it")
+                        Dat.SESSION_PAUSE -> log.add("Toolkit: the glasses paused the session").also { paused.value = true }
+                        Dat.SESSION_RESUME -> log.add("Toolkit: the glasses resumed the session").also { paused.value = false }
                         Dat.SESSION_INPUT -> runCatching { Dat.sessionInput(event.payload) }.getOrNull()?.let(::input)
                     }
                     Dat.DWA_SERVICE -> when (event.messageType) {
@@ -575,6 +596,8 @@ class ToolkitSession @Inject constructor(
         const val ADD_RETRY_MS = 700L
         const val IDLE_MS = 5_000L
         const val STOP_GRACE_MS = 500L
+        // Long enough for a second tap that was meant to resume.
+        const val PAUSED_MS = 3_000L
         const val REOPEN_MS = 3_000L
         const val REPEAT_MS = 30L
         const val SPEECH_RESTART_MS = 300L
