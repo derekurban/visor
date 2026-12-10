@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 
 /**
  * A capture-button double press flips video between 3K/30 and 1080p/30 with Auto-select stabilization, and the glasses
- * say which one is set. The presses come through the toolkit's input capability, the only path this firmware sends
+ * say which one is set, in the speech engine's voice once it has recorded the lines. The presses come through the toolkit's input capability, the only path this firmware sends
  * them on outside setup.
  */
 @Singleton
@@ -31,7 +31,7 @@ class CaptureToggle @Inject constructor(
     private val toolkit: ToolkitSession,
     private val settings: GlassesSettings,
     private val connection: GlassesConnection,
-    private val motion: GlassesMotion,
+    private val voice: GlassesVoice,
     private val log: EventLog,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -70,23 +70,23 @@ class CaptureToggle @Inject constructor(
         lastToggle = now
         if (connection.state.value.device?.camera == CAMERA_VIDEO_STARTED) {
             log.add("Capture toggle: skipped while recording")
-            return speak("Stop recording first")
+            return speak(STOP_FIRST)
         }
         val state = settings.state.value
         val current = state.pending[RESOLUTION] ?: settings.value(RESOLUTION)
         val target = if (current == HIGH) LOW else HIGH
         if (!settings.write(RESOLUTION, target)) {
             log.add("Capture toggle: could not write $RESOLUTION")
-            return speak("Switch failed")
+            return speak(FAILED)
         }
         if ((state.pending[EIS] ?: settings.value(EIS)) != EIS_AUTO) settings.write(EIS, EIS_AUTO)
         log.add("Capture toggle: video set to ${if (target == HIGH) "3K/30" else "1080p/30 Auto-select"}")
-        speak(if (target == HIGH) "Three K" else "Ten eighty P")
+        speak(if (target == HIGH) SAY_HIGH else SAY_LOW)
     }
 
     private suspend fun speak(text: String) {
         try {
-            motion.say(text)
+            voice.say(text)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -94,14 +94,20 @@ class CaptureToggle @Inject constructor(
         }
     }
 
-    private companion object {
-        const val RESOLUTION = "resolution_and_framerate"
-        const val HIGH = "1" // 3K/30
-        const val LOW = "0" // 1080p/30
-        const val EIS = "eis_mode"
-        const val EIS_AUTO = "0"
-        const val DEBOUNCE_MS = 1_500L
-        const val SETTLE_MS = 5_000L
-        const val RETRY_MS = 10_000L
+    companion object {
+        private const val SAY_HIGH = "Three K."
+        private const val SAY_LOW = "Ten eighty P."
+        private const val STOP_FIRST = "Stop recording first."
+        private const val FAILED = "Switch failed."
+        /** What the toggle says, for recording in the speech engine's voice. */
+        val LINES = listOf(SAY_HIGH, SAY_LOW, STOP_FIRST, FAILED)
+        private const val RESOLUTION = "resolution_and_framerate"
+        private const val HIGH = "1" // 3K/30
+        private const val LOW = "0" // 1080p/30
+        private const val EIS = "eis_mode"
+        private const val EIS_AUTO = "0"
+        private const val DEBOUNCE_MS = 1_500L
+        private const val SETTLE_MS = 5_000L
+        private const val RETRY_MS = 10_000L
     }
 }

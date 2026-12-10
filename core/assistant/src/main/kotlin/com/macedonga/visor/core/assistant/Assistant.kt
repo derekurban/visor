@@ -190,10 +190,10 @@ class Assistant(
         override fun wantAudio(): Boolean = this@Assistant.wantAudio()
 
         override val useLiveModel: Boolean
-            get() = store.config.value.hasLiveModel
+            get() = engineUrl() != null || store.config.value.hasLiveModel
 
-        override suspend fun openLiveSession(locale: Locale, onFailed: () -> Unit): LiveModelSession? =
-            startLiveModelSession(locale, onFailed)
+        override suspend fun openLiveSession(locale: Locale, onFailed: () -> Unit): LiveSession? =
+            engineUrl()?.let { startEngineLive(it, onFailed) } ?: startLiveModelSession(locale, onFailed)
 
         override fun cameraOn() {
             camera.on()
@@ -210,6 +210,14 @@ class Assistant(
         val c = store.config.value
         return c.audioInput && c.provider.audio && !store.cannotHear(c)
     }
+
+    private val engine = SpeechEngine(scope, ::say)
+
+    /** The speech engine's address, when its agent answers the spoken questions. */
+    private fun engineUrl(): String? = store.config.value.engineUrl.takeIf { it.isNotBlank() }
+
+    /** Lines in the speech engine's voice, kept on this phone for playing outside a question. */
+    val lines = EngineLines(File(context.filesDir, "engine_lines"), ::engineUrl, ::say)
 
     // The glasses' last language, kept so the speech model can be fetched at launch, before they connect.
     private val speechPrefs = context.getSharedPreferences("speech", Context.MODE_PRIVATE)
@@ -237,6 +245,8 @@ class Assistant(
         l.listening = micInteraction
         if (micInteraction.isEmpty() || !store.config.value.enabled) return
         say("Listening to the microphone for $micInteraction")
+        // A cold speech engine loads its models while the wearer is still speaking.
+        engineUrl()?.let { url -> runCatching { engine.warm(url, windowMs()) } }
         // The question as the phone hears it, every utterance before the answer: the recogniser can split it, and its
         // first piece can be the wake word heard as words of the wearer's language.
         val words = CopyOnWriteArrayList<String>().also { l.words[micInteraction] = it }
@@ -296,7 +306,7 @@ class Assistant(
                     l.heard.getOrPut(micInteraction) { CompletableDeferred() }.complete(asked())
                 }
             },
-            keepAudio = wantAudio(),
+            keepAudio = wantAudio() || engineUrl() != null,
         ).also {
             if (l.earsOf.size >= 4) l.earsOf.keys.firstOrNull { k -> k != micInteraction }?.let(l.earsOf::remove)
             l.earsOf[micInteraction] = it
@@ -862,7 +872,15 @@ class Assistant(
                     }
                 }
                 say("Remote interaction complete ${deep(fields)}")
-                liveAi.end("the glasses completed the interaction")
+                liveAi.end("the glasses completed the interaction: ${resultName(fields[2])}")
+            }
+            // The glasses pause, resume or leave Live AI and wait for the server's word on it.
+            EV_LIVE_AI_STATE_UPDATE -> {
+                val fields = runCatching { Thrift.loads(event.body) }.getOrDefault(emptyMap())
+                val state = (fields[2] as? Long)?.toInt() ?: 0
+                say("Live AI: the glasses went to state $state (pause or resume listening: ${fields[3]}); confirmed")
+                val ok = ThriftWriter().str(1, fields[1].asText()).i32(2, state).bool(3, true).done()
+                l.mux.send(m0, netEvent(EV_LIVE_AI_STATE_UPDATE_RESPONSE, ok), messageType = MT_NET_EVENT)
             }
             EV_FRAME_KEEP_ALIVE_RESPONSE, EV_KEEP_MWA_ALIVE -> Unit
             // The answer's display action, passed on to the phone; the glasses wait for the phone to take it.
@@ -1435,6 +1453,12 @@ class Assistant(
             }
         }
         setPhase(l, AssistantPhase.THINKING)
+        // The speech engine answers a spoken question itself. A written one has no stream for its voice, and one it
+        // cannot answer goes to the model below.
+        val engineUrl = engineUrl()
+        if (engineUrl != null && interaction !in l.partnerTurns && !l.typedOf.containsKey(interaction) && interaction !in l.written &&
+            engineAnswer(l, engineUrl, interaction, transcript.ifEmpty { fallbackTranscript }, turn, audio, started)
+        ) return
         var problem = ""
         // During the Live every question comes with the picture: the wearer is showing it.
         val live = if (store.config.value.vision) runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it) } else null
@@ -1539,6 +1563,134 @@ class Assistant(
     }
 
     /**
+     * The speech engine answers [interaction]: it hears the question's audio itself, its agent answers, and its voice
+     * goes to the glasses as it arrives, at speaking pace. If the glasses end the turn meanwhile, the engine is told how
+     * much was heard. False when the engine gave nothing; Visor's own model then answers.
+     */
+    private suspend fun engineAnswer(
+        l: Link, url: String, interaction: String, transcript: String, turn: String, audio: ByteArray?, started: Long,
+    ): Boolean {
+        val m0 = l.m0 ?: return false
+        val s0 = l.s0 ?: return false
+        fun gone() = link !== l || interaction in l.closed
+        // The glasses' words for a question come just before the last of its audio.
+        if (interaction in l.fresh) micEnded?.let { withTimeoutOrNull(AUDIO_TAIL_MS) { it.await() } }
+        val wav = audio ?: (l.earsOf[l.listening ?: interaction] ?: ears)?.wav()
+        val pcm = wav?.let { runCatching { parseWav(it).samples }.getOrNull() }
+        say("Asking the speech engine" + if (pcm != null) " with ${pcm.size / 16} ms of audio" else " in words only")
+        val reply = engine.ask(url, transcript, pcm, if (interaction in l.fresh) "question" else "follow-up", windowMs())
+        val waiting = scope.launch { holdOn(l, interaction) }
+        var encoder: StreamingOpusEncoder? = null
+        var sentUs = 0L
+        try {
+            val budget = (processingTimeoutS() ?: FACTORY_PROCESSING_S) * 1000 - DELIVERY_MS
+            val left = (budget - (System.currentTimeMillis() - started)).coerceAtLeast(MIN_MODEL_MS)
+            val first = withTimeoutOrNull(left) { reply.audio.receiveCatching().getOrNull() }
+            if (first == null) {
+                engine.interrupt(reply, 0.0)
+                say("The speech engine did not answer: ${reply.problem ?: "nothing in ${left / 1000} s"}")
+                return false
+            }
+            val modelMs = System.currentTimeMillis() - started
+            val question = reply.question.ifEmpty { transcript }
+            if (gone()) {
+                engine.interrupt(reply, 0.0)
+                say("The glasses closed this turn before the speech engine's answer (${modelMs / 1000} s); not sending it")
+                update(turn) { it.copy(question = question, answer = reply.text, problem = ANSWER_TOO_LATE, modelMs = modelMs) }
+                return true
+            }
+            say("The speech engine heard \"$question\"")
+            preamble(l, interaction, question, reply.text)
+            val mono = System.nanoTime() / 1_000_000
+            val e388 = ThriftWriter().i64(1, System.currentTimeMillis()).i64(2, mono).str(3, interaction).done()
+            l.mux.send(m0, netEvent(EV_TTS_START_INFO, e388), messageType = MT_NET_EVENT)
+            delay(20)
+            val streamId = l.streamIds[interaction] ?: l.latestStream
+            val header = (if (streamId.isNotEmpty()) Wire.fieldString(1, streamId) else ByteArray(0)) +
+                Wire.fieldString(2, interaction) + Wire.fieldVarint(4, 1) + Wire.fieldVarint(7, 1) + Wire.fieldVarint(19, 1)
+            if (streamId.isEmpty()) say("No stream id from the glasses for this answer; it may not play")
+            l.mux.send(s0, header, messageType = MT_STREAM_HEADER)
+            setPhase(l, AssistantPhase.SPEAKING)
+            val opus = StreamingOpusEncoder(reply.rate).also { encoder = it }
+            var startNs = System.nanoTime()
+            var opened = false
+            var cut = false
+            var held = emptyList<OpusPacket>()
+            // 40 ms frames, kept a little ahead of speaking pace. The glasses stretch speech while their buffer is
+            // low (1028), so fed at exactly playing speed they drawl the start of every answer.
+            suspend fun play(packets: List<OpusPacket>, last: Boolean = false) {
+                val all = held + packets
+                val whole = if (last) all.size else all.size - all.size % 2
+                held = all.subList(whole, all.size)
+                for (pair in all.subList(0, whole).chunked(2)) {
+                    if (gone()) {
+                        cut = true
+                        return
+                    }
+                    val frame = pair.fold(ByteArray(0)) { acc, p ->
+                        acc + ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(p.data.size).array() + p.data
+                    }
+                    if (!opened) {
+                        opened = true
+                        l.mux.send(s0, frame, messageType = MT_STREAM_AUDIO)
+                        // The answer's words so far; the rest is still being written.
+                        if (l.simplified) {
+                            waiting.cancel()
+                            sendNetEvent(l, m0, netEvent(EV_VOICE_ACTION_RESPONSE, varm(interaction, question, reply.text)))
+                        }
+                    } else {
+                        l.mux.send(s0, frame)
+                    }
+                    sentUs += pair.sumOf { it.durationUs }
+                    val ahead = sentUs / 1000 - (System.nanoTime() - startNs) / 1_000_000
+                    // After a gap in the engine's speech the clock moves on, so what was played stays counted right.
+                    if (ahead > ENGINE_LEAD_MS) delay(ahead - ENGINE_LEAD_MS) else if (ahead < -ENGINE_LATE_MS) startNs -= ahead * 1_000_000
+                }
+            }
+            var chunk: ShortArray? = first
+            while (chunk != null && !cut) {
+                play(opus.encode(chunk))
+                chunk = if (cut) null else reply.audio.receiveCatching().getOrNull()
+            }
+            if (!cut) play(opus.finish(), last = true)
+            val text = reply.text
+            if (cut) {
+                // What was sent ahead had not played yet.
+                val playedUs = minOf(sentUs, (System.nanoTime() - startNs) / 1000)
+                engine.interrupt(reply, playedUs / 1_000_000.0)
+                runCatching { l.mux.send(s0, ByteArray(0), messageType = MT_STREAM_END) }
+                say("The glasses ended the speech engine's answer ${playedUs / 100_000 / 10.0} s in: \"$text\"")
+            } else {
+                l.mux.send(s0, ByteArray(0), messageType = MT_STREAM_END)
+                if (!l.simplified) sendNetEvent(l, m0, netEvent(EV_VOICE_ACTION_RESPONSE, varm(interaction, question, text)))
+                if (!l.sessionTurn) sendNetEvent(l, m0, voiceComplete(interaction, text, listen = true, card = null, streamed = true))
+                val e389 = ThriftWriter().i64(1, System.currentTimeMillis()).i64(2, mono).i64(3, 7000).str(4, interaction).done()
+                for (event in listOf(netEvent(EV_TTS_END_INFO, e389), answerAlive(mono))) {
+                    l.mux.send(m0, event, messageType = MT_NET_EVENT)
+                    delay(20)
+                }
+                l.answered.add(interaction)
+                l.sessionOf[interaction]?.let { l.answered.add(it) }
+                say("Answered by the speech engine (first sound after ${modelMs} ms, ${sentUs / 1_000_000} s of speech): \"$text\"")
+            }
+            update(turn) { it.copy(question = question, answer = text, problem = "", modelMs = modelMs, sentMs = sentUs / 1000) }
+            return true
+        } catch (cancel: CancellationException) {
+            engine.interrupt(reply, sentUs / 1_000_000.0)
+            throw cancel
+        } catch (error: Exception) {
+            engine.interrupt(reply, sentUs / 1_000_000.0)
+            say("The speech engine's answer did not reach the glasses: ${error.message}")
+            update(turn) { it.copy(problem = error.why()) }
+            return true
+        } finally {
+            waiting.cancel()
+            encoder?.close()
+            setPhase(l, AssistantPhase.LISTENING)
+        }
+    }
+
+    /**
      * Keep a partner turn open through response generation and TTS; other turns retain their ev392 keepalive.
      */
     private suspend fun holdOn(l: Link, interaction: String) {
@@ -1583,6 +1735,23 @@ class Assistant(
             say("Live AI: the answer did not reach the glasses: ${error.message}")
             update(sub) { it.copy(problem = error.why()) }
         }
+    }
+
+    /**
+     * Live AI with the speech engine: the open microphone goes to its listening (where an utterance ends, who talks
+     * over an answer) and its agent answers in its own voice, on the conversation the spoken questions are in.
+     */
+    private suspend fun startEngineLive(url: String, onFailed: () -> Unit): LiveSession {
+        say("Live AI: asking the speech engine to listen")
+        val session = engine.live(url, windowMs(), LiveAudioPlayout()) { onFailed() }
+        // A stopped engine loads its models first, about half a minute.
+        if (withTimeoutOrNull(ENGINE_LIVE_MS) { session.started.await() } == null) {
+            session.close()
+            error("the speech engine did not start listening")
+        }
+        say("Live AI: the speech engine is listening")
+        engine.note(LIVE_STARTED)
+        return session
     }
 
     private suspend fun startLiveModelSession(locale: Locale, onFailed: () -> Unit): LiveModelSession? {
@@ -2342,6 +2511,13 @@ class Assistant(
             RegexOption.IGNORE_CASE,
         )
         const val MIN_MODEL_MS = 6_000L
+        // The speech engine's next sound came this late: a pause in its speech, not a slow send.
+        const val ENGINE_LIVE_MS = 60_000L
+        const val LIVE_STARTED = "The wearer has just started a live conversation with you: the glasses' microphone now stays " +
+            "open. Say one short line so they know you are listening."
+        const val ENGINE_LATE_MS = 200L
+        // How far ahead of playing the engine's speech is sent, so the glasses' buffer never runs low.
+        const val ENGINE_LEAD_MS = 800L
         const val PHOTO_WAIT_MS = 8_000L
         // Then the phone's engine speaks instead.
         const val CLOUD_SPEECH_WAIT_MS = 20_000L

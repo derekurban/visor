@@ -54,6 +54,14 @@ internal interface LivePlayout {
     fun note(text: String)
 }
 
+/** What Live AI streams the glasses' open microphone into; the answers come back through a [LivePlayout]. */
+internal interface LiveSession {
+    /** 16 kHz mono PCM from the glasses' s0 Opus microphone stream. */
+    fun hearPcm16k(samples: ShortArray)
+
+    fun close()
+}
+
 internal enum class LiveProtocol { GEMINI, OPENAI_GPT_LIVE, OPENAI_REALTIME }
 
 internal fun liveProtocolFor(provider: Provider, model: String): LiveProtocol = when {
@@ -86,7 +94,7 @@ internal class LiveModelSession(
     private val onSessionFailed: (String) -> Unit = {},
     private val wsUrlOverride: String? = null,
     httpClient: OkHttpClient = defaultWsClient,
-) {
+) : LiveSession {
     private val provider = checkNotNull(config.liveProvider) { "no live provider set" }
     private val model = config.effectiveLiveModel
     private val voice = config.effectiveLiveVoice
@@ -160,8 +168,7 @@ internal class LiveModelSession(
         }
     }
 
-    /** 16 kHz mono PCM from the glasses' s0 Opus microphone stream. */
-    fun hearPcm16k(samples: ShortArray) {
+    override fun hearPcm16k(samples: ShortArray) {
         if (closed.get() || samples.isEmpty()) return
         val bytes = synchronized(micLock) {
             val resampled = micResampler.push(samples)
@@ -183,7 +190,7 @@ internal class LiveModelSession(
         sendAudioChunk(bytes)
     }
 
-    fun close() {
+    override fun close() {
         if (!closed.compareAndSet(false, true)) return
         ready = false
         videoJob?.cancel()

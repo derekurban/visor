@@ -54,6 +54,12 @@ data class AssistantConfig(
     val phraseBaseUrl: String = "",
     val phraseApiKey: String = "",
     val phraseModel: String = "",
+    // The speech engine's address: its agent answers spoken questions in its own voice; off while empty.
+    val engineUrl: String = "",
+    // One of [engineGreetings] plays in the engine's voice when the glasses are put on.
+    val engineGreeting: Boolean = true,
+    // One a line; a line naming the morning, afternoon or evening plays only then.
+    val engineGreetings: String = DEFAULT_GREETINGS,
 ) {
     /** The model for a question the custom wake phrase started, or null when that phrase uses the main one. */
     val phraseConfig: AssistantConfig? get() = if (phraseBaseUrl.isBlank()) null
@@ -308,6 +314,9 @@ class AssistantConfigStore(context: Context) {
             .putString("phrase_base_url", next.phraseBaseUrl)
             .putString("phrase_api_key", next.phraseApiKey)
             .putString("phrase_model", next.phraseModel)
+            .putString("engine_url", next.engineUrl)
+            .putBoolean("engine_greeting", next.engineGreeting)
+            .putString("engine_greetings", next.engineGreetings)
             .putBoolean("quiet_after_actions", next.quietAfterActions)
             .putString("speech_language", next.speechLanguage)
             .putString("instructions", next.instructions)
@@ -356,6 +365,9 @@ class AssistantConfigStore(context: Context) {
             phraseBaseUrl = prefs.getString("phrase_base_url", d.phraseBaseUrl).orEmpty(),
             phraseApiKey = prefs.getString("phrase_api_key", d.phraseApiKey).orEmpty(),
             phraseModel = prefs.getString("phrase_model", d.phraseModel).orEmpty(),
+            engineUrl = prefs.getString("engine_url", d.engineUrl).orEmpty(),
+            engineGreeting = prefs.getBoolean("engine_greeting", d.engineGreeting),
+            engineGreetings = prefs.getString("engine_greetings", d.engineGreetings).orEmpty(),
             quietAfterActions = prefs.getBoolean("quiet_after_actions", d.quietAfterActions),
             speechLanguage = prefs.getString("speech_language", d.speechLanguage).orEmpty(),
             instructions = prefs.getString("instructions", d.instructions).orEmpty(),
@@ -381,3 +393,5 @@ class AssistantConfigStore(context: Context) {
         fun modelKey(c: AssistantConfig) = "${c.provider.name} ${c.answerModel}"
     }
 }
+
+const val DEFAULT_GREETINGS = "Good morning. At your service.\nGood afternoon. At your service.\nGood evening. At your service.\nWelcome back.\nOnline and ready."

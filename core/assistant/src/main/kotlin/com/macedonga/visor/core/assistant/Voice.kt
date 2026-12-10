@@ -2,6 +2,7 @@ package com.macedonga.visor.core.assistant
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaCodec
@@ -239,8 +240,8 @@ internal fun parseWav(bytes: ByteArray): SpeechPcm {
     error("the WAV has no data")
 }
 
-/** [pcm] on this phone's own speaker, until it has played. */
-suspend fun playAloud(pcm: SpeechPcm) {
+/** [pcm] as this phone's media, on [device] when given and else wherever media goes, until it has played. */
+suspend fun playAloud(pcm: SpeechPcm, device: AudioDeviceInfo? = null) {
     check(pcm.samples.isNotEmpty()) { "the speech is empty" }
     val track = AudioTrack.Builder()
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -252,6 +253,7 @@ suspend fun playAloud(pcm: SpeechPcm) {
         .setBufferSizeInBytes(pcm.samples.size * 2)
         .build()
     try {
+        device?.let { track.setPreferredDevice(it) }
         track.write(pcm.samples, 0, pcm.samples.size)
         track.play()
         delay(pcm.samples.size * 1000L / pcm.rate + 300)

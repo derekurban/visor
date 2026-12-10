@@ -106,6 +106,7 @@ private class Fix(val words: String, val action: String?, val run: () -> Unit)
 fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = hiltViewModel()) {
     val context = LocalContext.current
     val config by model.store.config.collectAsStateWithLifecycle()
+    val linesKept by model.assistant.lines.kept.collectAsStateWithLifecycle()
     val settingsState by model.settings.state.collectAsStateWithLifecycle()
     val voice = settingsState.stored[VOICE_KEY] ?: model.settings.value(VOICE_KEY)
     val partner = isPhoneVoice(voice)
@@ -368,6 +369,42 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                 )
             }
         }
+        item(key = "engine") {
+            Column {
+                SectionLabel(stringResource(R.string.ai_section_engine))
+                Rows(
+                    row {
+                        ValueRow(
+                            stringResource(R.string.ai_engine_url),
+                            config.engineUrl.ifEmpty { stringResource(R.string.settings_not_set) },
+                            sub = stringResource(R.string.ai_engine_url_sub),
+                            onClick = { sheet = "engine_url" },
+                        )
+                    },
+                    if (config.engineUrl.isNotBlank()) row {
+                        ToggleRow(
+                            stringResource(R.string.ai_engine_greeting), config.engineGreeting,
+                            onChange = { on -> model.store.update { it.copy(engineGreeting = on) } },
+                            sub = stringResource(R.string.ai_engine_greeting_sub),
+                        )
+                    } else null,
+                    if (config.engineUrl.isNotBlank()) row {
+                        ValueRow(
+                            stringResource(R.string.ai_engine_greetings), stringResource(R.string.ai_engine_lines_kept, linesKept),
+                            sub = stringResource(R.string.ai_engine_greetings_sub),
+                            onClick = { sheet = "engine_greetings" },
+                        )
+                    } else null,
+                    if (config.engineUrl.isNotBlank()) row {
+                        ValueRow(
+                            stringResource(R.string.ai_engine_rerecord), "",
+                            sub = stringResource(R.string.ai_engine_rerecord_sub),
+                            onClick = { model.assistant.lines.clear() },
+                        )
+                    } else null,
+                )
+            }
+        }
         item(key = "wake_phrase") {
             Column {
                 SectionLabel(stringResource(R.string.ai_section_phrase))
@@ -617,6 +654,16 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             stringResource(R.string.ai_tts_key), config.ttsApiKey, onSave = { key -> model.store.update { it.copy(ttsApiKey = key.trim()) } },
             onDismiss = { sheet = null }, secret = true, keyboard = KeyboardType.Password,
             extra = { set -> ActionPill(stringResource(R.string.ai_paste), { paste(context)?.let { set(it.trim()) } }, quiet = true) },
+        )
+        "engine_url" -> TextSheet(
+            stringResource(R.string.ai_engine_url), config.engineUrl,
+            onSave = { url -> model.store.update { it.copy(engineUrl = url.trim()) } },
+            onDismiss = { sheet = null }, keyboard = KeyboardType.Uri, valid = { it.isBlank() || isWebAddress(it) },
+        )
+        "engine_greetings" -> TextSheet(
+            stringResource(R.string.ai_engine_greetings), config.engineGreetings,
+            onSave = { lines -> model.store.update { it.copy(engineGreetings = lines.trim()) } },
+            onDismiss = { sheet = null }, singleLine = false,
         )
         "phrase_url" -> TextSheet(
             stringResource(R.string.ai_phrase_url), config.phraseBaseUrl,

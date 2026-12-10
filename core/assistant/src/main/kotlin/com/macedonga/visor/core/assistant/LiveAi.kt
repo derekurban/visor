@@ -26,11 +26,11 @@ internal interface LiveAiHost {
     /** Whether turns send the recorded microphone audio straight to the model. */
     fun wantAudio(): Boolean
 
-    /** True when Live AI is configured to connect to a live audio-to-audio model. */
+    /** True when Live AI streams the microphone to the speech engine or to a live audio-to-audio model. */
     val useLiveModel: Boolean
 
-    /** Opens and shakes hands with the configured live audio model, or throws / returns null if unavailable. */
-    suspend fun openLiveSession(locale: Locale, onFailed: () -> Unit): LiveModelSession?
+    /** Opens and shakes hands with the speech engine or the configured live audio model, or throws / returns null if unavailable. */
+    suspend fun openLiveSession(locale: Locale, onFailed: () -> Unit): LiveSession?
 
     /** Opens and closes the [LiveAiCamera]. */
     fun cameraOn()
@@ -54,8 +54,8 @@ enum class LiveAiPhase { OFF, STARTING, LISTENING, THINKING }
  * Meta's Live AI with Visor as both the phone app and the server. The glasses switch their session to LIVE_AI
  * (ev289, mode 2), open an interaction for it (START_INTERACTION), start their MMAI_LIVE camera app and stream
  * the microphone on s0 with their own speech recognition unloaded. The server acknowledges the interaction, then
- * either bridges s0 audio and camera frames directly to a live audio-to-audio model or listens with the phone's
- * speech recognition and answers each utterance as a sub-interaction.
+ * either bridges s0 audio to the speech engine's agent or (with camera frames) to a live audio-to-audio model, or
+ * listens with the phone's speech recognition and answers each utterance as a sub-interaction.
  */
 internal class LiveAi(
     private val context: Context,
@@ -74,7 +74,7 @@ internal class LiveAi(
 
     private var ears: GlassesEars? = null
     private var micDecoder: MicOpusDecoder? = null
-    @Volatile private var liveSession: LiveModelSession? = null
+    @Volatile private var liveSession: LiveSession? = null
     private var liveStartJob: Job? = null
     @Volatile private var startingLive = false
     private val earlyPcm = ArrayDeque<ShortArray>()
@@ -239,7 +239,11 @@ internal class LiveAi(
             ThriftWriter().i32(1, type).i64(2, now).i64(3, now).str(4, id).str(5, "$SERVER_HOST:tsp_lla/assistant/sgserver").done(),
         )
         host.note("Live AI: acknowledged the first ${if (type == PAYLOAD_AUDIO) "audio" else "video"}")
-        if (type == PAYLOAD_AUDIO && active && interaction == id) _phase.value = LiveAiPhase.LISTENING
+        if (type != PAYLOAD_AUDIO || !active || interaction != id) return
+        _phase.value = LiveAiPhase.LISTENING
+        // The server's word that Live AI is up, as Meta's sends once the streams run.
+        delay(20)
+        host.event(EV_LIVE_AI_INITIATION_COMPLETE, ThriftWriter().str(1, id).done())
     }
 
     /** An utterance the ears finished: a sub-interaction opens with its speech, then the answer follows. */

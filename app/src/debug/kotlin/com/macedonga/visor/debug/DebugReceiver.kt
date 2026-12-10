@@ -99,6 +99,7 @@ import com.macedonga.visor.notify.GlassesNotification
 import com.macedonga.visor.notify.PhoneContacts
 import com.macedonga.visor.outside.DeveloperMode
 import com.macedonga.visor.outside.GlassesMotion
+import com.macedonga.visor.outside.GlassesVoice
 import com.macedonga.visor.outside.NetworkClients
 import com.macedonga.visor.pairs.KnownPair
 import com.macedonga.visor.pairs.Looks
@@ -175,6 +176,7 @@ class DebugReceiver : BroadcastReceiver() {
     @Inject lateinit var toolkit: ToolkitStore
     @Inject lateinit var networkClients: NetworkClients
     @Inject lateinit var glassesMotion: GlassesMotion
+    @Inject lateinit var glassesVoice: GlassesVoice
     @Inject lateinit var briefing: BriefingCards
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -246,6 +248,14 @@ class DebugReceiver : BroadcastReceiver() {
             "MIRANDA_STOP" -> resultData = MirandaProbe.stop(connection, log)
             // The glasses say --es text in their own voice, through the data collection daemon's speech.
             "SAY" -> answerLater { runCatching { glassesMotion.say(intent.getStringExtra("text") ?: "Hello from Visor."); "said" }.getOrElse { "failed: ${it.message}" } }
+            // --es text plays on the glasses as a put-on greeting or the capture toggle would say it: in the speech
+            // engine's voice when that line is recorded (it is recorded first if the engine answers), else the glasses' own.
+            "LINE" -> answerLater {
+                val text = intent.getStringExtra("text") ?: "Welcome back."
+                assistant.lines.record(listOf(text))
+                runCatching { glassesVoice.say(text); if (assistant.lines.has(text)) "played the recording" else "said by the glasses" }
+                    .getOrElse { "failed: ${it.message}" }
+            }
             // Grants a phone app the glasses' permissions over RLDrive, as the Meta app does: --es pkg (Visor by default)
             // --es perms DEV_MODE,IMU (short names); then lists what the namespace holds.
             "GRANT" -> answerLater {

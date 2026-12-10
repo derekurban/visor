@@ -684,6 +684,16 @@
     <string name="ai_tts_model">Speech model</string>
     <string name="ai_tts_voice_default">The service\'s default</string>
     <string name="ai_tts_voice">Voice</string>
+    <string name="ai_section_engine">Speech engine</string>
+    <string name="ai_engine_url">Speech engine address</string>
+    <string name="ai_engine_greeting">Greeting when put on</string>
+    <string name="ai_engine_greeting_sub">One of the greeting lines plays in the engine\'s voice when you put the glasses on.</string>
+    <string name="ai_engine_greetings">Greeting lines</string>
+    <string name="ai_engine_greetings_sub">One a line. A line that names the morning, afternoon or evening plays only then. They are recorded in the engine\'s voice once and kept on this phone, so they play with the engine off.</string>
+    <string name="ai_engine_lines_kept">%1$d recorded</string>
+    <string name="ai_engine_rerecord">Record the lines again</string>
+    <string name="ai_engine_rerecord_sub">For a voice that changed on the engine.</string>
+    <string name="ai_engine_url_sub">Spoken questions go to your speech engine\'s agent, which hears them itself and answers in its own voice. If it cannot be reached, the model above answers. Empty, off.</string>
     <string name="ai_section_phrase">Custom wake phrase</string>
     <string name="ai_phrase_url">Server for your phrase</string>
     <string name="ai_phrase_url_sub">Questions that start with your own wake phrase go to this OpenAI-compatible server, such as a local model or an agent. Empty, they go to the model above.</string>

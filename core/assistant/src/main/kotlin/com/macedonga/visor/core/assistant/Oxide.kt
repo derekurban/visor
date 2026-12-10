@@ -54,10 +54,16 @@ internal const val EV_ACTION_FULFILLMENT_RESPONSE = 67
 internal const val EV_START_OF_USER_SPEECH = 71
 internal const val EV_REMOTE_IMAGE_CAPTURE_REQUEST = 73
 internal const val EV_REMOTE_IMAGE_CAPTURE_RESPONSE = 74
+// LiveAiInitiationComplete {1 sessionId}: the server's word that Live AI is up.
+internal const val EV_LIVE_AI_INITIATION_COMPLETE = 259
 internal const val EV_LIVE_AI_STREAM_INITIATION_ACK = 261
 internal const val EV_LIVE_AI_CLIENT_RECEIVED_FIRST_FRAME = 262
 internal const val EV_SERVER_CONNECTION_STATUS = 263
+// LiveAiStateUpdate {1 sessionId, 2 state, 3 shouldResumeOrPauseASR}, from the glasses; they wait about 5 s for
+// LiveAiStateUpdateResponse {1 sessionId, 2 newState, 3 success, 4 errorMessage}.
+internal const val EV_LIVE_AI_STATE_UPDATE = 264
 internal const val EV_MWA_INTERACTION_CREATION_SUCCESS = 265
+internal const val EV_LIVE_AI_STATE_UPDATE_RESPONSE = 266
 internal const val EV_SESSION_MODE_UPDATE_RESPONSE = 289
 internal const val EV_FRAME_KEEP_ALIVE = 302
 internal const val EV_FRAME_KEEP_ALIVE_RESPONSE = 304
@@ -90,6 +96,27 @@ private val EVENT_NAMES: Map<Int, String> by lazy {
     stream.bufferedReader().useLines { lines ->
         lines.mapNotNull { line -> line.split('\t').takeIf { it.size == 2 }?.let { it[0].toInt() to it[1] } }.toMap()
     }
+}
+
+/** ev360's resultType, for the ones that end Live AI (the Meta app's names). */
+internal fun resultName(type: Any?): String = when (type) {
+    12L -> "SUCCESS"
+    17L -> "USER_CANCEL"
+    32L -> "HINGE_CLOSE"
+    34L -> "DOFF"
+    36L -> "NEW_INTERACTION"
+    40L -> "LIVE_AI_SERVER_UNRECOVERABLE_ERROR"
+    41L -> "LIVE_AI_SERVER_PAYLOAD_STALL"
+    42L -> "LIVE_AI_SERVER_INITIATION_TIMEOUT"
+    43L -> "LIVE_AI_SERVER_HEALTH_UPDATE_TIMEOUT"
+    49L -> "PAUSED_TIMEOUT"
+    53L -> "USER_PAUSE"
+    60L -> "PAUSE_FAILED"
+    70L -> "SESSION_STOP"
+    76L -> "SESSION_MODE_SWITCH"
+    93L -> "LIVE_AI_APP_INITIATION_TIMEOUT"
+    95L -> "TIMEOUT_WITH_USER_RECOVERY"
+    else -> "result $type"
 }
 
 internal const val REPLY_INTENT = "IN:GET_WEATHER"

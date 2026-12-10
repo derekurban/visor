@@ -44,6 +44,9 @@ the frame style and language packs. Works on real glasses as of 2026-10-05.
   image loader retry every image.
 - Replies on a channel the glasses opened go on `DataXConnection.mirror`. Replies on a channel Visor
   opened keep the originator bit.
+- Live AI: the glasses stop it with ev264 LiveAiStateUpdate (state 7) and ev360. An action-button press mapped to
+  Meta AI opens a question instead, which ends Live AI with ev360 result 36 NEW_INTERACTION and the spoken
+  "Unable to start Live AI"; only the Live AI mapping stops it cleanly ("Live AI stopped").
 
 Display:
 

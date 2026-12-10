@@ -174,6 +174,7 @@ class Backups @Inject constructor(
             .put("liveProvider", a.liveProvider?.name.orEmpty()).put("liveBaseUrl", a.liveBaseUrl)
             .put("liveModel", a.liveModel).put("liveVoice", a.liveVoice)
             .put("phraseBaseUrl", a.phraseBaseUrl).put("phraseModel", a.phraseModel)
+            .put("engineUrl", a.engineUrl).put("engineGreeting", a.engineGreeting).put("engineGreetings", a.engineGreetings)
         if (includeKeys) {
             assistantJson
                 .put("apiKey", a.apiKey)
@@ -395,6 +396,9 @@ class Backups @Inject constructor(
                     phraseBaseUrl = o.optString("phraseBaseUrl", it.phraseBaseUrl),
                     phraseApiKey = if (encrypted && o.has("phraseApiKey")) o.optString("phraseApiKey", it.phraseApiKey) else it.phraseApiKey,
                     phraseModel = o.optString("phraseModel", it.phraseModel),
+                    engineUrl = o.optString("engineUrl", it.engineUrl),
+                    engineGreeting = o.optBoolean("engineGreeting", it.engineGreeting),
+                    engineGreetings = o.optString("engineGreetings", it.engineGreetings),
                     quietAfterActions = o.optBoolean("quietAfterActions", it.quietAfterActions),
                     speechLanguage = o.optString("speechLanguage", it.speechLanguage),
                     instructions = o.optString("instructions", it.instructions),

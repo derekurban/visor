@@ -49,6 +49,7 @@ import com.macedonga.visor.language.keepAssistantConfig
 import com.macedonga.visor.log.EventLog
 import com.macedonga.visor.notify.PhoneContacts
 import com.macedonga.visor.outside.DeveloperMode
+import com.macedonga.visor.outside.GlassesVoice
 import com.macedonga.visor.outside.Glimpse
 import com.macedonga.visor.outside.Outside
 import com.macedonga.visor.settings.KeepOnGlasses
@@ -148,6 +149,9 @@ class GlassesService : Service() {
     @Inject
     lateinit var hearing: Hearing
 
+    @Inject
+    lateinit var voice: GlassesVoice
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private var started = false
@@ -208,6 +212,9 @@ class GlassesService : Service() {
             keepMuseWithWakeWord(scope, glassesSettings, log)
             keepCustomWakePhrase(scope, this, connection, assistant)
             keepFocusOnWear(scope, connection, features, hearing, log)
+            greetOnWear(scope, connection, assistant, assistantConfig, voice, log)
+            keepEngineLines(scope, assistantConfig, assistant)
+            pressEndsLiveAi(this, scope, assistant, glassesSettings, log)
             keepLandscape(scope, connection, glassesSettings, glassesConfig, log)
             media.steadiedOnGlasses = steadiedOnGlasses(glassesSettings)
             media.steadyOnPhone = { steady.on.value }
