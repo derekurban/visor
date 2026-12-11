@@ -55,8 +55,9 @@ internal class SpeechEngine(private val scope: CoroutineScope, private val say: 
     fun warm(url: String, memoryMs: Long): WebSocket {
         val now = System.currentTimeMillis()
         val to = endpoint(url)
-        // A conversation is one stretch of questions: after the memory window the next one starts afresh.
-        if (conversation.isEmpty() || to != address || now - lastUsed > memoryMs) {
+        // A conversation is one stretch of questions: after the memory window the next one starts afresh. A live
+        // conversation keeps its own however long it runs, across a reconnect too.
+        if (conversation.isEmpty() || to != address || (live == null && now - lastUsed > memoryMs)) {
             socket?.close(1000, null)
             socket = null
             conversation = UUID.randomUUID().toString().take(12)
@@ -114,6 +115,12 @@ internal class SpeechEngine(private val scope: CoroutineScope, private val say: 
 
         /** Done once the engine's listening has started. */
         val started = CompletableDeferred<Unit>()
+        /** The engine is listening on the socket now: false while it reconnects. */
+        @Volatile private var listening = false
+        /** When the connection was lost, while it is being won back; 0 when connected. */
+        private var lostSince = 0L
+        private var attempts = 0
+        private var reconnect: Job? = null
         private val turns = HashMap<String, Turn>()
         private var speaking: Turn? = null
         private var staged = ShortArray(0)
@@ -125,13 +132,15 @@ internal class SpeechEngine(private val scope: CoroutineScope, private val say: 
                 if (whole == 0) return
                 staged.copyOfRange(0, whole).also { staged = staged.copyOfRange(whole, staged.size) }
             }
-            if (live === this && started.isCompleted) socket?.send(pcmToBytes(frames).toByteString())
+            if (live === this && listening) socket?.send(pcmToBytes(frames).toByteString())
         }
 
         override fun close() {
             synchronized(this@SpeechEngine) {
                 if (live !== this) return
                 live = null
+                listening = false
+                reconnect?.cancel()
                 socket?.send("""{"type":"live","on":false}""")
                 if (socket != null) rearm()
             }
@@ -165,10 +174,46 @@ internal class SpeechEngine(private val scope: CoroutineScope, private val say: 
             playout.interrupt()
         }
 
-        internal fun dropped(why: String) {
-            synchronized(this@SpeechEngine) { if (live === this) live = null }
+        /** The engine is listening, at the start or again after a reconnect. */
+        internal fun onListening() {
+            synchronized(this@SpeechEngine) {
+                if (lostSince != 0L) say("Live AI: the speech engine is listening again")
+                lostSince = 0L
+                attempts = 0
+                listening = true
+            }
+            started.complete(Unit)
+        }
+
+        /**
+         * The socket dropped: an engine update or restart does that. Reconnect on the same conversation and ask it to
+         * listen again, and give Live AI up only if the engine stays away. Called holding the engine's lock.
+         */
+        internal fun lost(why: String) {
+            listening = false
+            speaking = null
             playout.interrupt()
-            onDropped(why)
+            val now = System.currentTimeMillis()
+            if (lostSince == 0L) {
+                lostSince = now
+                say("Live AI: lost the speech engine ($why); reconnecting")
+            }
+            if (now - lostSince > RESUME_MS) {
+                live = null
+                say("Live AI: the speech engine did not come back")
+                onDropped(why)
+                return
+            }
+            val wait = minOf(RETRY_MAX_MS, RETRY_FIRST_MS shl minOf(attempts++, 4))
+            reconnect?.cancel()
+            reconnect = scope.launch {
+                delay(wait)
+                synchronized(this@SpeechEngine) {
+                    if (live !== this@Live || socket != null) return@launch
+                    rearm()
+                    socket?.send("""{"type":"live","on":true}""")
+                }
+            }
         }
 
         private fun record(t: Turn) =
@@ -215,7 +260,7 @@ internal class SpeechEngine(private val scope: CoroutineScope, private val say: 
         socket = null
         state = ""
         fail(why)
-        live?.dropped(why)
+        live?.lost(why)
     }
 
     private inner class Listener : WebSocketListener() {
@@ -255,7 +300,7 @@ internal class SpeechEngine(private val scope: CoroutineScope, private val say: 
         // What a live conversation sends. False: a message that means the same outside one.
         private fun onLive(live: Live, m: JSONObject): Boolean {
             when (m.optString("type")) {
-                "live" -> if (m.optBoolean("on")) live.started.complete(Unit)
+                "live" -> if (m.optBoolean("on")) live.onListening()
                 "turn" -> live.heard(m.optString("turn_id"), m.optString("text"))
                 "sentence" -> live.sentence(m.optString("turn_id"), m.optString("text"))
                 "speaking" -> if (!m.optBoolean("on")) live.spoken()
@@ -284,6 +329,11 @@ internal class SpeechEngine(private val scope: CoroutineScope, private val say: 
     private companion object {
         /** The engine's microphone frame: 40 ms at 16 kHz. */
         const val MIC_FRAME = 640
+
+        /** How long Live AI waits for a lost engine to come back: an update restarts it in well under a minute. */
+        const val RESUME_MS = 180_000L
+        const val RETRY_FIRST_MS = 500L
+        const val RETRY_MAX_MS = 5_000L
 
         /** The address typed in, with or without the path: the engine's front door serves the glasses on /visor. */
         fun endpoint(url: String): String {

@@ -27,6 +27,8 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.Collections
 import java.util.Locale
@@ -839,6 +841,7 @@ class Assistant(
             EV_SESSION_MODE_UPDATE_RESPONSE -> {
                 val fields = runCatching { Thrift.loads(event.body) }.getOrDefault(emptyMap())
                 val id = fields[1].asText()
+                say("SessionModeUpdateResponse ${deep(fields)}")
                 // Mode 2 is LIVE_AI: no speech confirmation, the session is the server's to serve.
                 if (fields[2] == MODE_LIVE_AI) {
                     l.partnerSessions.values.forEach(l::end)
@@ -902,6 +905,7 @@ class Assistant(
             EV_EXTERNAL_TRANSCRIPTION_REQUEST -> externalTranscription(l, event.body)
             EV_MCP_RESPONSE -> glassesReply(l, event.body)
             EV_REMOTE_INTENT_RESPONSE -> handoverReply(l, event.body)
+            EV_TTS_REQUEST -> ttsRequest(l, event.body)
             else -> say("${eventName(event.id)} (${event.id}), ${event.body.size} bytes ${describe(event.body)}")
         }
     }
@@ -1083,6 +1087,42 @@ class Assistant(
             if (v is Long) w.i32(f, v.toInt())
         }
         l.mux.send(m0, netEvent(EV_SESSION_STATE_BROADCAST, w.done()), messageType = MT_NET_EVENT)
+    }
+
+    /**
+     * ev15: a line the glasses want spoken, which with Muse on they leave to the phone. One they filled in, such as the
+     * time ("It's {08:03 AM}<@DATETIME>"), ends in silence when the phone says nothing; a plain one ("Live AI stopped.")
+     * they say themselves, but only after waiting some 20 s for the phone. It is spoken as the turn's answer: in the
+     * speech engine's voice when the engine records it, else in the glasses' own. A plain line's recording is kept, so it
+     * plays at once the next time.
+     */
+    private fun ttsRequest(l: Link, body: ByteArray) {
+        say("${eventName(EV_TTS_REQUEST)} ($EV_TTS_REQUEST), ${body.size} bytes ${describe(body)}")
+        val fields = runCatching { Thrift.loads(body) }.getOrDefault(emptyMap())
+        val content = fields[1].asText().trim()
+        val filledIn = glassesLine(content, LocalTime.now())
+        val text = filledIn ?: content
+        val interaction = fields[2].asText()
+        if (text.isEmpty() || interaction.isEmpty()) return
+        scope.launch {
+            try {
+                lines.record(listOf(text))
+                val line = lines.get(text)
+                if (line != null) {
+                    stream(l, interaction, "", text, voice.encode(line), complete = true, listen = true)
+                    say("Said for the glasses in the speech engine's voice: \"$text\"")
+                } else {
+                    speakOnGlasses(l, interaction, "", text)
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                say("Could not say \"$text\" for the glasses: ${error.message}")
+            } finally {
+                if (filledIn != null) lines.forget(text)
+                setPhase(l, AssistantPhase.LISTENING)
+            }
+        }
     }
 
     /** ev307: the live transcript, or what the glasses are about to say themselves. */
@@ -2312,6 +2352,15 @@ class Assistant(
     /** Ask the model from the phone, without the glasses or the diary. */
     suspend fun ask(question: String): String = brain.answer(question, locale).text
 
+    /** For trying an event on the glasses from adb: a NetEvent [id] with the Thrift [body], sent as the server's. */
+    suspend fun debugEvent(id: Int, body: ByteArray): String {
+        val l = link ?: return "not connected"
+        val m0 = l.m0 ?: return "the glasses' assistant is not registered"
+        sendNetEvent(l, m0, netEvent(id, body))
+        say("Debug: sent ${eventName(id)} ($id), ${body.size} bytes ${describe(body)}")
+        return "sent"
+    }
+
     /**
      * A question typed or dictated in the app, answered there as text. It continues [conversation] if given, else
      * the open one. The id of its turn.
@@ -2579,6 +2628,23 @@ private fun present(s: String) = if (s.isEmpty()) "empty" else "present"
 private fun Throwable.why() = message ?: this::class.simpleName.orEmpty()
 
 /** A Thrift struct in one line: scalars and short strings shown, structs by their field ids. */
+/**
+ * A line the glasses filled in and left to the phone to speak, in plain words: "It's {08:03 AM}<@DATETIME>" is
+ * "It's 9:03 AM". The time is the phone's at [now], since the glasses' clock can be off. Null for a line with nothing
+ * filled in.
+ */
+internal fun glassesLine(content: String, now: LocalTime): String? {
+    if (!FILLED_IN.containsMatchIn(content)) return null
+    return FILLED_IN.replace(content) { slot ->
+        val (value, kind) = slot.destructured
+        if (kind == "DATETIME" && CLOCK_TIME.matches(value.trim())) now.format(SPOKEN_TIME) else value
+    }.trim().ifEmpty { null }
+}
+
+private val FILLED_IN = Regex("""\{([^}]*)\}<@([A-Z_]+)>""")
+private val CLOCK_TIME = Regex("""\d{1,2}:\d{2}\s*[AaPp][Mm]""")
+private val SPOKEN_TIME = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+
 internal fun describe(body: ByteArray): String {
     val f = runCatching { Thrift.loads(body) }.getOrNull() ?: return hex(body)
     return describeRead(f)

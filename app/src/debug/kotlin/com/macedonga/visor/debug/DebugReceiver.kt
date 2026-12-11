@@ -789,6 +789,8 @@ class DebugReceiver : BroadcastReceiver() {
                     else -> phone.nowPlaying().toString()
                 }
             }
+            // --ei id --es hex: an assistant NetEvent with a Thrift body, sent to the glasses as the server's.
+            "AI_EVENT" -> answerLater { assistant.debugEvent(intent.getIntExtra("id", 0), intent.getStringExtra("hex").orEmpty().hexToByteArray()) }
             // --es q
             "ASK" -> answerLater { withTimeoutOrNull(25_000) { assistant.ask(intent.getStringExtra("q") ?: "Say hello.") } ?: "no answer in 25 s" }
             // --es q: a question typed for the Display, as the Meta AI page asks it; the answer is its turn's, the log says who gave it.

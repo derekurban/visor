@@ -6,6 +6,7 @@ import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.media.GlassesConfig
 import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.core.settings.GlassesSettings
+import com.macedonga.visor.core.settings.asBool
 import com.macedonga.visor.log.EventLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -20,12 +21,23 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** Meta's switch for its session ("SCI") assistant path, on for English. There the glasses never speak Visor's text. */
 const val SESSION_PATH_FLAG = "wearables_ai_phone_call.session_centric_air_infra"
 
+/**
+ * Meta's switch for Live AI while Muse is the assistant, off from the factory. A custom wake phrase needs Muse
+ * (hatch_enabled), and with Muse on and this off the glasses refuse Live AI: "I can't do that on your device."
+ */
+const val LIVE_AI_WITH_MUSE = "wearables_hatch.live_ai_enabled_when_hatch_is_selected"
+
+private const val CUSTOM_WAKE_WORD = "custom_wake_word_enabled"
+
 /** How long the glasses wait for an answer before they speak their own error; 20 s from the factory. */
 const val PROCESSING_TIMEOUT = "assistant_on_sn.default_processing_timeout_s"
 
 private const val CAPTION_VOICE = "live_caption_voice_id"
 
-/** Keeps the answer timeout chosen in the app and, for answers in the glasses' own voice, Meta's session flag off. */
+/**
+ * Keeps the answer timeout chosen in the app, for answers in the glasses' own voice Meta's session flag off, and
+ * with a custom wake phrase Live AI allowed beside Muse.
+ */
 fun keepAssistantConfig(
     scope: CoroutineScope,
     connection: GlassesConnection,
@@ -52,17 +64,20 @@ fun keepAssistantConfig(
             val changes = buildMap<String, Any> {
                 if (enabled && PROCESSING_TIMEOUT in state.params && (state.values[PROCESSING_TIMEOUT] as? Number)?.toLong() != wait) put(PROCESSING_TIMEOUT, wait)
                 if (own && SESSION_PATH_FLAG in state.params && state.values[SESSION_PATH_FLAG] == true) put(SESSION_PATH_FLAG, false)
+                val phrase = asBool(settings.value(CUSTOM_WAKE_WORD))
+                if (phrase && LIVE_AI_WITH_MUSE in state.params && state.values[LIVE_AI_WITH_MUSE] != true) put(LIVE_AI_WITH_MUSE, true)
             }
             if (changes.isEmpty()) return@collectLatest
             if (PROCESSING_TIMEOUT in changes) log.add("Assistant: letting the glasses wait $wait s for an answer, not ${state.values[PROCESSING_TIMEOUT]}")
             if (SESSION_PATH_FLAG in changes) log.add("Own voice: turning Meta's session path off, so the glasses speak answers in every language")
+            if (LIVE_AI_WITH_MUSE in changes) log.add("Live AI: allowing it beside Muse, which the custom wake phrase needs")
             config.apply(changes)
             val written = withTimeoutOrNull(WRITE_MS) {
                 config.state.first { s -> s.busy == null && changes.all { (key, value) -> s.values[key] == value } }
             }
             if (written == null) return@collectLatest log.add("Assistant: the glasses did not take the change: ${config.state.value.note?.why.orEmpty()}")
-            if (SESSION_PATH_FLAG !in changes) return@collectLatest
-            log.add(if (restartGlassesAssistant(settings)) "Own voice: restarting the glasses' assistant to apply it" else "Own voice: restart the glasses to apply it")
+            if (SESSION_PATH_FLAG !in changes && LIVE_AI_WITH_MUSE !in changes) return@collectLatest
+            log.add(if (restartGlassesAssistant(settings)) "Assistant: restarting the glasses' assistant to apply it" else "Assistant: restart the glasses to apply it")
         }
     }
 }

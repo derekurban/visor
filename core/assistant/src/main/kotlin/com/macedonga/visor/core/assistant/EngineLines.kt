@@ -61,6 +61,11 @@ class EngineLines internal constructor(private val dir: File, private val url: (
         have
     }
 
+    /** Forget [text], a line said once such as the time. */
+    fun forget(text: String) {
+        if (file(text).delete()) _kept.value = count()
+    }
+
     /** Forget every line, for a voice that changed. */
     fun clear() {
         dir.listFiles()?.forEach { it.delete() }
