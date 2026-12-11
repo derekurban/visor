@@ -213,6 +213,7 @@ class GlassesService : Service() {
             keepCustomWakePhrase(scope, this, connection, assistant)
             keepFocusOnWear(scope, connection, features, hearing, log)
             greetOnWear(scope, connection, assistant, assistantConfig, voice, log)
+            playEngineTurns(scope, assistant, voice, log)
             keepEngineLines(scope, assistantConfig, assistant)
             pressEndsLiveAi(this, scope, assistant, glassesSettings, log)
             keepLandscape(scope, connection, glassesSettings, glassesConfig, log)

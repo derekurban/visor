@@ -18,7 +18,9 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -262,6 +264,69 @@ suspend fun playAloud(pcm: SpeechPcm, device: AudioDeviceInfo? = null) {
         track.release()
     }
 }
+
+/**
+ * Speech arriving in [chunks], 16-bit mono at [rate], as this phone's media on [device] when given: it starts after
+ * [leadMs] of silence (the first moment of a Bluetooth media stream is lost) and plays as it comes, until the channel
+ * closes and all of it has played. [played] hears the seconds of speech played so far, as it goes and once it stops.
+ */
+suspend fun streamAloud(chunks: ReceiveChannel<ShortArray>, rate: Int, device: AudioDeviceInfo?, leadMs: Int, played: (Double) -> Unit) {
+    val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+    val track = AudioTrack.Builder()
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+        .setAudioFormat(
+            AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
+        )
+        .setTransferMode(AudioTrack.MODE_STREAM)
+        .setBufferSizeInBytes(maxOf(min, rate)) // half a second
+        .build()
+    val lead = rate * leadMs / 1000
+    var speech = 0L // samples of speech written
+    var heard = 0L
+    fun head() = (track.playbackHeadPosition.toLong() and 0xffffffffL) - lead
+    // The head counts frames since play(), the lead's silence first; what was heard only grows.
+    fun heardS(): Double {
+        heard = maxOf(heard, minOf(head(), speech))
+        return heard / rate.toDouble()
+    }
+    try {
+        device?.let { track.setPreferredDevice(it) }
+        track.play()
+        withContext(Dispatchers.IO) {
+            suspend fun write(samples: ShortArray) {
+                var at = 0
+                while (at < samples.size) {
+                    ensureActive()
+                    val n = track.write(samples, at, samples.size - at)
+                    check(n >= 0) { "the speech could not be played ($n)" }
+                    at += n
+                }
+            }
+            write(ShortArray(lead))
+            for (chunk in chunks) {
+                write(chunk)
+                speech += chunk.size
+                played(heardS())
+            }
+            // Silence after it, so the last of the speech leaves the buffer.
+            write(ShortArray(maxOf(min / 2, rate / 4)))
+            val deadline = System.currentTimeMillis() + (speech - heard) * 1000 / rate + TAIL_WAIT_MS
+            while (head() < speech && System.currentTimeMillis() < deadline) {
+                delay(50)
+                played(heardS())
+            }
+        }
+    } finally {
+        played(heardS())
+        runCatching { track.pause() }
+        runCatching { track.flush() }
+        track.release()
+    }
+}
+
+// Past the speech's own length, how long the head may lag before playing it is given up.
+private const val TAIL_WAIT_MS = 2_000L
 
 internal fun pcmToBytes(samples: ShortArray): ByteArray {
     val out = ByteArray(samples.size * 2)

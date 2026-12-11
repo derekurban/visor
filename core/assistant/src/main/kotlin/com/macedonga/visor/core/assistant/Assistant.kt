@@ -213,10 +213,25 @@ class Assistant(
         return c.audioInput && c.provider.audio && !store.cannotHear(c)
     }
 
-    private val engine = SpeechEngine(scope, ::say)
+    private val _engineTurns = MutableSharedFlow<EngineTurn>(extraBufferCapacity = 4)
+
+    /** Turns the speech engine's agent takes on its own while the glasses are worn (news it speaks up with), to play on them. */
+    val engineTurns: SharedFlow<EngineTurn> = _engineTurns.asSharedFlow()
+
+    private val engine = SpeechEngine(scope, ::say) { turn ->
+        // Nobody to play it: the engine keeps the news for later.
+        if (_engineTurns.subscriptionCount.value == 0 || !_engineTurns.tryEmit(turn)) turn.played(stopped = true)
+    }
 
     /** The speech engine's address, when its agent answers the spoken questions. */
     private fun engineUrl(): String? = store.config.value.engineUrl.takeIf { it.isNotBlank() }
+
+    /** Tells the speech engine whether the glasses are worn (null: not known); worn, its agent may speak up on its own. */
+    fun enginePresence(worn: Boolean?) = engine.presence(engineUrl(), worn, windowMs())
+
+    /** The put-on report: news the speech engine's agent tells as a turn of its own, or why there is none. */
+    suspend fun engineReport(): EngineReport =
+        engineUrl()?.let { engine.report(it, windowMs()) } ?: EngineReport.Failed("no speech engine is set")
 
     /** Lines in the speech engine's voice, kept on this phone for playing outside a question. */
     val lines = EngineLines(File(context.filesDir, "engine_lines"), ::engineUrl, ::say)

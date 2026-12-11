@@ -29,7 +29,9 @@ import com.macedonga.visor.connection.InternetSwitch
 import com.macedonga.visor.connection.PhoneMessages
 import com.macedonga.visor.connection.RequestLog
 import com.macedonga.visor.connection.WifiLink
+import com.macedonga.visor.connection.welcome
 import com.macedonga.visor.core.assistant.Assistant
+import com.macedonga.visor.core.assistant.AssistantConfigStore
 import com.macedonga.visor.core.assistant.Hearing
 import com.macedonga.visor.core.assistant.HearingMode
 import com.macedonga.visor.core.assistant.MediaControl
@@ -178,6 +180,7 @@ class DebugReceiver : BroadcastReceiver() {
     @Inject lateinit var glassesMotion: GlassesMotion
     @Inject lateinit var glassesVoice: GlassesVoice
     @Inject lateinit var briefing: BriefingCards
+    @Inject lateinit var assistantConfig: AssistantConfigStore
 
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action?.substringAfterLast('.').orEmpty()
@@ -256,6 +259,9 @@ class DebugReceiver : BroadcastReceiver() {
                 runCatching { glassesVoice.say(text); if (assistant.lines.has(text)) "played the recording" else "said by the glasses" }
                     .getOrElse { "failed: ${it.message}" }
             }
+            // What putting the glasses on does, without taking them off: the speech engine's put-on report played on
+            // them when it has news, else a greeting line. The engine is connected first if it is not.
+            "REPORT" -> answerLater { welcome(assistant, assistantConfig.config.value, glassesVoice, log) }
             // Grants a phone app the glasses' permissions over RLDrive, as the Meta app does: --es pkg (Visor by default)
             // --es perms DEV_MODE,IMU (short names); then lists what the namespace holds.
             "GRANT" -> answerLater {
