@@ -75,6 +75,10 @@ internal class SpeechEngine(
         @Volatile var rate = 24_000
         /** Why there is no answer, when there is none. */
         @Volatile var problem: String? = null
+        /** The wearer called it off with the button ([cancel]). */
+        @Volatile var cancelled = false
+        /** The engine heard only "never mind" and the like: the turn ends without a reply. */
+        @Volatile var calledOff = false
         val text: String get() = sentences.joinToString(" ")
     }
 
@@ -385,6 +389,21 @@ internal class SpeechEngine(
         socket?.send(JSONObject().put("type", "interrupt").put("played_s", playedS).toString())
     }
 
+    /**
+     * The wearer called [reply] off with the button, [playedS] seconds into its speech: it stops, and the engine's agent
+     * keeps it as cancelled with only what was played. An engine without `cancel` is sent an interrupt instead.
+     */
+    @Synchronized
+    fun cancel(reply: Reply, playedS: Double) {
+        if (current !== reply) return
+        current = null
+        reply.cancelled = true
+        reply.problem = reply.problem ?: "cancelled"
+        reply.audio.close()
+        val type = if ("cancel" in features) "cancel" else "interrupt"
+        socket?.send(JSONObject().put("type", type).put("played_s", playedS).toString())
+    }
+
     @Synchronized
     fun close() {
         idle?.cancel()
@@ -484,7 +503,11 @@ internal class SpeechEngine(
                     it.receiving = false
                     it.audio.close()
                 } ?: reply?.let {
-                    if (m.optBoolean("empty")) it.problem = "it heard no words"
+                    if (m.optBoolean("cancelled")) {
+                        it.calledOff = true
+                        it.question = m.optString("heard").ifEmpty { m.optString("given") }
+                    }
+                    if (m.optBoolean("empty")) it.problem = if (it.calledOff) "called off" else "it heard no words"
                     m.optString("error").takeIf { e -> e.isNotEmpty() }?.let { e -> it.problem = e }
                     it.audio.close()
                     current = null

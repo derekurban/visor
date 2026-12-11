@@ -255,6 +255,11 @@ class Assistant(
      */
     private fun listen(l: Link, micInteraction: String) {
         if (l.partnerSessions[micInteraction]?.let(l::ended) == true) return
+        if (micInteraction in l.cancelled) {
+            ears?.stop()
+            ears = null
+            return say("Not listening to $micInteraction: the wearer called it off")
+        }
         l.listening?.let { l.partnerSessions[it] }?.takeIf { it.id != micInteraction }?.let(l::end)
         ears?.stop()
         val ended = CompletableDeferred<Unit>().also { micEnded = it }
@@ -530,6 +535,25 @@ class Assistant(
         val onFrameKillswitch = ConcurrentHashMap<String, Any>()
         // Questions typed or handwritten on the Display (ev341): no microphone, so no stream id for the phone's voice.
         val written: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
+        // The speech engine's turn (Jarvis): the question it is answering, whether the glasses' microphone is open (for
+        // a question or a follow-up), and when either last ended. A press of the button meanwhile calls the turn off.
+        @Volatile var jarvis: JarvisTurn? = null
+        @Volatile var micOpen = false
+        @Volatile var micOpenedAt = 0L
+        @Volatile var jarvisEndedAt = 0L
+        // Open, as far as is known: a stream whose end never came is not counted open for ever.
+        val micLive: Boolean get() = micOpen && System.currentTimeMillis() - micOpenedAt < MIC_STALE_MS
+        // Interactions the wearer called off: nothing of them is heard, sent or played.
+        val cancelled: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
+    }
+
+    /** The question the speech engine answers for [interaction]: its [reply] once asked, and how much has played. */
+    private class JarvisTurn(val interaction: String) {
+        @Volatile var reply: SpeechEngine.Reply? = null
+        // When its speech began, on the clock that keeps it at speaking pace, and how much has been sent.
+        @Volatile var startNs = 0L
+        @Volatile var sentUs = 0L
+        fun playedS(): Double = if (startNs == 0L) 0.0 else minOf(sentUs, (System.nanoTime() - startNs) / 1000) / 1_000_000.0
     }
 
     /** A photo this side is waiting for, for one interaction. */
@@ -802,11 +826,21 @@ class Assistant(
                     l.streamIds[interaction] = stream
                     l.latestStream = stream
                 }
-                if (liveAi.active) liveAi.onMicHeader(hex(payload)) else listen(l, interaction)
+                if (liveAi.active) liveAi.onMicHeader(hex(payload)) else {
+                    // The microphone moves to another interaction: the one it was open for has ended.
+                    if (l.micLive && l.listening != interaction) l.jarvisEndedAt = System.currentTimeMillis()
+                    if (!l.micOpen || l.listening != interaction) l.micOpenedAt = System.currentTimeMillis()
+                    l.micOpen = true
+                    listen(l, interaction)
+                }
             }
             // The microphone: Live AI's, or one turn's, which the server may have to recognise itself.
             MT_STREAM_AUDIO, 0 -> if (liveAi.active) liveAi.onMic(payload) else ears?.hear(payload)
             MT_STREAM_END -> {
+                if (!liveAi.active && l.micOpen) {
+                    l.micOpen = false
+                    l.jarvisEndedAt = System.currentTimeMillis()
+                }
                 l.listening?.let { l.partnerSessions[it] }?.microphoneEnded = true
                 micEnded?.complete(Unit)
                 ears?.finish()
@@ -883,7 +917,12 @@ class Assistant(
                 val fields = runCatching { Thrift.loads(event.body) }.getOrDefault(emptyMap())
                 fields[1].asText().takeIf { it.isNotEmpty() }?.let {
                     val interaction = l.partnerInteraction(it)
+                    // The wearer stopped Jarvis's turn on the glasses: called off as a press is.
+                    if (fields[2] == USER_CANCEL && !liveAi.active && engineUrl() != null && interaction !in l.cancelled &&
+                        (l.jarvis?.interaction == interaction || (l.micLive && l.listening == interaction))
+                    ) cancelTurn(l, "the glasses ended it: USER_CANCEL")
                     l.closed.add(interaction)
+                    stopThinking(l, interaction)
                     // A completed turn is closed, which with its answer lets the session take the next; a failed one ends it.
                     l.partnerSession(it)?.let { session ->
                         if (it == session.id || (interaction == session.interaction && fields[2] != REMOTE_SUCCESS)) l.end(session)
@@ -938,6 +977,10 @@ class Assistant(
         // Use case 7 opens a session ("SCI", English): there the glasses never speak text from the phone.
         l.sessionTurn = fields[5] == SESSION_USE_CASE
         val id = fields[1].asText()
+        if (pressedDuringJarvis(l, id, fields)) {
+            cancelTurn(l, "a new interaction, method ${fields[3]}, while Jarvis had the turn", opened = id)
+            return
+        }
         fields[41]?.let { l.onFrameKillswitch[id] = it }
         // On a voice's session turns the glasses never speak the phone's text, so the phone speaks; a plain turn undoes it.
         fields[4].asText().takeIf { it.isNotEmpty() && !it.startsWith("3p_") }?.let { voice ->
@@ -1015,6 +1058,7 @@ class Assistant(
         val id = f[1].asText().takeIf { it.isNotEmpty() } ?: return
         val interaction = l.partnerInteraction(id)
         l.closed.add(interaction)
+        stopThinking(l, interaction)
         val partner = l.partnerSession(id) ?: l.currentPartner
         if (partner != null) {
             if (id == partner.id) l.end(partner)
@@ -1628,12 +1672,42 @@ class Assistant(
         val m0 = l.m0 ?: return false
         val s0 = l.s0 ?: return false
         fun gone() = link !== l || interaction in l.closed
-        // The glasses' words for a question come just before the last of its audio.
-        if (interaction in l.fresh) micEnded?.let { withTimeoutOrNull(AUDIO_TAIL_MS) { it.await() } }
-        val wav = audio ?: (l.earsOf[l.listening ?: interaction] ?: ears)?.wav()
-        val pcm = wav?.let { runCatching { parseWav(it).samples }.getOrNull() }
-        say("Asking the speech engine" + if (pcm != null) " with ${pcm.size / 16} ms of audio" else " in words only")
-        val reply = engine.ask(url, transcript, pcm, if (interaction in l.fresh) "question" else "follow-up", windowMs())
+        fun calledOff(how: String): Boolean {
+            say("The wearer called $interaction off $how")
+            update(turn) { it.copy(question = it.question.ifEmpty { transcript }, problem = CALLED_OFF) }
+            return true
+        }
+        // "Never mind" and nothing else: the turn ends without a word, and nothing goes to the engine.
+        if (isCancelWords(withoutWakeWord(transcript))) {
+            l.cancelled += interaction
+            l.drop(interaction)
+            runCatching { endQuietly(l, interaction) }.onFailure { say("Could not end $interaction on the glasses: ${it.message}") }
+            return calledOff("by saying \"$transcript\"; nothing went to the speech engine")
+        }
+        val jarvis = JarvisTurn(interaction).also { l.jarvis = it }
+        try {
+            // The glasses' words for a question come just before the last of its audio.
+            if (interaction in l.fresh) micEnded?.let { withTimeoutOrNull(AUDIO_TAIL_MS) { it.await() } }
+            if (interaction in l.cancelled) return calledOff("before it was asked; nothing went to the speech engine")
+            val wav = audio ?: (l.earsOf[l.listening ?: interaction] ?: ears)?.wav()
+            val pcm = wav?.let { runCatching { parseWav(it).samples }.getOrNull() }
+            say("Asking the speech engine" + if (pcm != null) " with ${pcm.size / 16} ms of audio" else " in words only")
+            val reply = engine.ask(url, transcript, pcm, if (interaction in l.fresh) "question" else "follow-up", windowMs())
+            jarvis.reply = reply
+            return engineReply(l, m0, s0, interaction, transcript, turn, started, reply, jarvis, ::gone, ::calledOff)
+        } finally {
+            if (l.jarvis === jarvis) {
+                l.jarvis = null
+                l.jarvisEndedAt = System.currentTimeMillis()
+            }
+        }
+    }
+
+    /** The engine's [reply] to [interaction], played on the glasses as it comes (engineAnswer). */
+    private suspend fun engineReply(
+        l: Link, m0: Int, s0: Int, interaction: String, transcript: String, turn: String, started: Long,
+        reply: SpeechEngine.Reply, jarvis: JarvisTurn, gone: () -> Boolean, calledOff: (String) -> Boolean,
+    ): Boolean {
         val waiting = scope.launch { holdOn(l, interaction) }
         var encoder: StreamingOpusEncoder? = null
         var sentUs = 0L
@@ -1641,6 +1715,19 @@ class Assistant(
             val budget = (processingTimeoutS() ?: FACTORY_PROCESSING_S) * 1000 - DELIVERY_MS
             val left = (budget - (System.currentTimeMillis() - started)).coerceAtLeast(MIN_MODEL_MS)
             val first = withTimeoutOrNull(left) { reply.audio.receiveCatching().getOrNull() }
+            if (first == null && reply.calledOff) {
+                l.cancelled += interaction
+                l.drop(interaction)
+                endQuietly(l, interaction)
+                return calledOff("by saying \"${reply.question.ifEmpty { transcript }}\" (as the speech engine heard it)")
+            }
+            if (first == null && interaction in l.cancelled) return calledOff("while the speech engine was thinking")
+            if (first == null && gone()) {
+                engine.interrupt(reply, 0.0)
+                say("The glasses closed this turn before the speech engine answered")
+                update(turn) { it.copy(question = reply.question.ifEmpty { transcript }, problem = ANSWER_TOO_LATE) }
+                return true
+            }
             if (first == null) {
                 engine.interrupt(reply, 0.0)
                 say("The speech engine did not answer: ${reply.problem ?: "nothing in ${left / 1000} s"}")
@@ -1648,6 +1735,7 @@ class Assistant(
             }
             val modelMs = System.currentTimeMillis() - started
             val question = reply.question.ifEmpty { transcript }
+            if (interaction in l.cancelled) return calledOff("just as the speech engine answered")
             if (gone()) {
                 engine.interrupt(reply, 0.0)
                 say("The glasses closed this turn before the speech engine's answer (${modelMs / 1000} s); not sending it")
@@ -1668,6 +1756,7 @@ class Assistant(
             setPhase(l, AssistantPhase.SPEAKING)
             val opus = StreamingOpusEncoder(reply.rate).also { encoder = it }
             var startNs = System.nanoTime()
+            jarvis.startNs = startNs
             var opened = false
             var cut = false
             var held = emptyList<OpusPacket>()
@@ -1697,9 +1786,13 @@ class Assistant(
                         l.mux.send(s0, frame)
                     }
                     sentUs += pair.sumOf { it.durationUs }
+                    jarvis.sentUs = sentUs
                     val ahead = sentUs / 1000 - (System.nanoTime() - startNs) / 1_000_000
                     // After a gap in the engine's speech the clock moves on, so what was played stays counted right.
-                    if (ahead > ENGINE_LEAD_MS) delay(ahead - ENGINE_LEAD_MS) else if (ahead < -ENGINE_LATE_MS) startNs -= ahead * 1_000_000
+                    if (ahead > ENGINE_LEAD_MS) delay(ahead - ENGINE_LEAD_MS) else if (ahead < -ENGINE_LATE_MS) {
+                        startNs -= ahead * 1_000_000
+                        jarvis.startNs = startNs
+                    }
                 }
             }
             var chunk: ShortArray? = first
@@ -1714,6 +1807,11 @@ class Assistant(
                 val playedUs = minOf(sentUs, (System.nanoTime() - startNs) / 1000)
                 engine.interrupt(reply, playedUs / 1_000_000.0)
                 runCatching { l.mux.send(s0, ByteArray(0), messageType = MT_STREAM_END) }
+                if (interaction in l.cancelled) {
+                    update(turn) { it.copy(question = question, answer = text, problem = CALLED_OFF, modelMs = modelMs, sentMs = sentUs / 1000) }
+                    say("The wearer called the speech engine's answer off ${playedUs / 100_000 / 10.0} s in: \"$text\"")
+                    return true
+                }
                 say("The glasses ended the speech engine's answer ${playedUs / 100_000 / 10.0} s in: \"$text\"")
             } else {
                 l.mux.send(s0, ByteArray(0), messageType = MT_STREAM_END)
@@ -1743,6 +1841,67 @@ class Assistant(
             encoder?.close()
             setPhase(l, AssistantPhase.LISTENING)
         }
+    }
+
+    /**
+     * A new interaction ([fields] of its 1023) while Jarvis has the turn: listening for a question or a follow-up,
+     * thinking or speaking, or a moment after. A press of the glasses' button does that; it calls the turn off. The
+     * wake word said over the answer (invocation method 1) and a follow-up are left alone: the glasses end the old
+     * turn themselves and the new question is answered.
+     */
+    private fun pressedDuringJarvis(l: Link, id: String, fields: Map<Int, Any?>): Boolean {
+        if (id.isEmpty() || liveAi.active || engineUrl() == null || id in l.cancelled) return false
+        if (fields[55] == true || fields[18].asStruct()[30].asText().startsWith("3p_")) return false
+        val method = fields[3]
+        if (method == WAKE_WORD_INVOCATION || method in FOLLOW_UP_INVOCATIONS) return false
+        val turn = l.jarvis?.interaction
+        val now = System.currentTimeMillis()
+        // (A microphone opened a moment ago under another id is this turn's own: a session's request has its own id.)
+        val listening = l.micLive && l.listening != id && now - l.micOpenedAt > SAME_TURN_MS
+        val busy = (turn != null && turn != id) || listening || now - l.jarvisEndedAt < PRESS_GRACE_MS
+        if (!busy) return false
+        say("Start interaction $id (method $method) while Jarvis had the turn (${turn ?: l.listening}): the button calls it off")
+        return true
+    }
+
+    /**
+     * The wearer called Jarvis's turn off ([why]): the question being heard is dropped unsent, a reply being thought out
+     * or spoken stops where it is (the engine keeps it as cancelled, with what was played), and nothing more of it is
+     * answered. [opened], the interaction the press opened, is ended at once so the glasses stop listening.
+     */
+    private fun cancelTurn(l: Link, why: String, opened: String? = null) {
+        val turn = l.jarvis
+        val mic = l.listening?.takeIf { l.micLive && it != opened }
+        val off = listOfNotNull(turn?.interaction, mic, opened).distinct()
+        for (i in off) {
+            l.cancelled += i
+            l.drop(i)
+        }
+        ears?.stop()
+        ears = null
+        turn?.let { t -> t.reply?.let { engine.cancel(it, t.playedS()) } }
+        l.jarvisEndedAt = System.currentTimeMillis()
+        setPhase(l, AssistantPhase.LISTENING)
+        say("Called off ($why): " + listOfNotNull(
+            turn?.let { "Jarvis's answer to ${it.interaction}" + if (it.startNs != 0L) " ${"%.1f".format(it.playedS())} s in" else " before it spoke" },
+            mic?.let { "the microphone for $it" },
+            opened?.let { "the new turn $opened" },
+        ).joinToString(", ").ifEmpty { "nothing under way" })
+        if (opened != null) scope.launch {
+            runCatching { endQuietly(l, opened) }.onFailure { say("Could not end $opened on the glasses: ${it.message}") }
+        }
+    }
+
+    /** The glasses closed [interaction] while Jarvis was still thinking about it: the engine stops, nothing comes of it. */
+    private fun stopThinking(l: Link, interaction: String) {
+        val turn = l.jarvis?.takeIf { it.interaction == interaction && it.startNs == 0L } ?: return
+        turn.reply?.let { engine.interrupt(it, 0.0) }
+    }
+
+    /** End [interaction] on the glasses without a word, and without listening for a follow-up. */
+    private suspend fun endQuietly(l: Link, interaction: String) {
+        speakOnGlasses(l, interaction, "", "", listen = false)
+        setPhase(l, AssistantPhase.LISTENING)
     }
 
     /**
@@ -2271,7 +2430,7 @@ class Assistant(
             delay(20)
         }
         l.mux.send(m0, answerAlive(System.nanoTime() / 1_000_000), messageType = MT_NET_EVENT)
-        say(if (text.isEmpty()) "Ended the turn without a word: every tool did what was asked" else "Answered in the glasses' voice${voiceId?.let { " ($it)" }.orEmpty()}: \"$text\"")
+        say(if (text.isEmpty()) "Ended the turn without a word" else "Answered in the glasses' voice${voiceId?.let { " ($it)" }.orEmpty()}: \"$text\"")
     }
 
     /** Stream phone speech; partner turns with simplified forwarding send the VARM before audio. */
@@ -2548,6 +2707,15 @@ class Assistant(
         const val SESSION_USE_CASE = 7L
         const val LIVE_AI_USE_CASE = 3L
         const val REMOTE_SUCCESS = 12L
+        // ev360 resultType: the wearer stopped the turn on the glasses.
+        const val USER_CANCEL = 17L
+        // 1023 field 3 and ev57 field 11, invocationMethod: the wake word.
+        const val WAKE_WORD_INVOCATION = 1L
+        // A press this soon after Jarvis's turn ended (its speech still playing out, the microphone just closed) still calls it off.
+        const val PRESS_GRACE_MS = 1_200L
+        // The glasses' microphone stays open for one question or follow-up, under a minute.
+        const val MIC_STALE_MS = 60_000L
+        const val SAME_TURN_MS = 1_000L
         const val WAKE_VERIFICATION_WAIT_MS = 5_000L
         const val SESSION_COMPLETED = 5L
         const val SESSION_STOPPED = 6L
@@ -2693,6 +2861,9 @@ const val ANSWER_TOO_LATE = "too late for the glasses"
 
 /** The problem of a turn the glasses did themselves, with no answer from Visor. */
 const val ON_GLASSES = "done on the glasses"
+
+/** The problem of a turn the wearer called off: the glasses' button, or "never mind". */
+const val CALLED_OFF = "called off by the wearer"
 
 /** An answer that ends on a question. */
 private val ASKS = Regex("""[?？؟][\s"'”’»)]*$""")

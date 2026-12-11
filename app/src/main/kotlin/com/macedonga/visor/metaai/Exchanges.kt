@@ -56,6 +56,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.macedonga.visor.R
 import com.macedonga.visor.core.assistant.ANSWER_TOO_LATE
+import com.macedonga.visor.core.assistant.CALLED_OFF
 import com.macedonga.visor.core.assistant.CameraAction
 import com.macedonga.visor.core.assistant.MediaControl
 import com.macedonga.visor.core.assistant.ON_GLASSES
@@ -260,6 +261,7 @@ private fun Answer(turn: TurnRecord, shown: Int, waiting: Boolean) {
     val colors = Visor.colors
     when {
         turn.problem == ON_GLASSES -> Text(stringResource(R.string.meta_ai_on_glasses), style = Visor.type.label, color = colors.textTertiary)
+        turn.problem == CALLED_OFF -> Text(stringResource(R.string.meta_ai_called_off), style = Visor.type.label, color = colors.textTertiary)
         (turn.problem.isNotEmpty() && turn.problem != ANSWER_TOO_LATE) || (turn.answer.isEmpty() && !waiting) ->
             Text(stringResource(R.string.meta_ai_unanswered), style = Visor.type.label, color = colors.textTertiary)
         turn.answer.isEmpty() -> Thinking()
