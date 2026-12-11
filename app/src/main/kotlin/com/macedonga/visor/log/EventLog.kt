@@ -15,11 +15,13 @@ import com.macedonga.visor.core.assistant.mcp.McpHub
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.GlassesWifi
 import com.macedonga.visor.core.connection.GlassesState
+import com.macedonga.visor.core.connection.SVC_STATUS
 import com.macedonga.visor.core.connection.Shutter
 import com.macedonga.visor.core.media.Albums
 import com.macedonga.visor.core.media.LiveStream
 import com.macedonga.visor.core.media.MediaImport
 import com.macedonga.visor.core.media.SVC_HN_SCREENCAST
+import com.macedonga.visor.core.protocol.Wire
 import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.core.settings.GlassesSettings
 import com.macedonga.visor.core.transport.LeKeeper
@@ -111,6 +113,7 @@ class LogFeed @Inject constructor(
                 // svc15 logs itself; the tunnel, the fetcher and screencast chunks are too many to list.
                 if (data.serviceId in QUIET) return@collect
                 add("Message from service ${data.serviceId}, type ${data.messageType}, ${data.payload.size} bytes")
+                if (data.serviceId == SVC_STATUS) assistantSignal(data.messageType, data.payload)?.let(::add)
                 // Debug builds also print the bytes, so a service Visor does not answer can be read over adb.
                 if (BuildConfig.DEBUG) {
                     Log.i("VisorSvc", "svc ${data.serviceId} type ${data.messageType} " + data.payload.toHexString(0, minOf(400, data.payload.size)))
@@ -160,7 +163,27 @@ class LogFeed @Inject constructor(
         }
     }
 
+    /**
+     * The assistant's attention (svc28 type 2037) and the LED (2014), each change as the glasses push it. A wake word
+     * they are still checking shows as attention 3 with the LED off; accepted, it goes to 2 and the LED lights. The
+     * merged state would lose the order of two changes a few milliseconds apart.
+     */
+    private fun assistantSignal(type: Int, payload: ByteArray): String? = runCatching {
+        val top = Wire.parse(payload)
+        when {
+            type == MT_ATTENTION && top.has(31) -> {
+                val value = Wire.parse(top.bytes(31)).varint(1)
+                "Glasses assistant attention: ${ATTENTION[value] ?: "UNKNOWN"} ($value)"
+            }
+            type == MT_LED && top.has(8) -> "Glasses LED: ${if (Wire.parse(top.bytes(8)).varint(3) != 0L) "on" else "off"}"
+            else -> null
+        }
+    }.getOrNull()
+
     private companion object {
+        const val MT_LED = 2014
+        const val MT_ATTENTION = 2037
+        val ATTENTION = mapOf(1L to "IDLE", 2L to "WAKE", 3L to "LISTENING", 4L to "PROCESSING", 5L to "RESPONDING", 6L to "LONG_RUNNING_SESSION_ACTIVATED")
         val QUIET = setOf(SVC_ASSISTANT, DataFetcher.SVC, PhoneInternet.SVC, SVC_HN_SCREENCAST)
     }
 }
